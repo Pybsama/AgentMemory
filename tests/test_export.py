@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -26,6 +27,110 @@ def export_args(tmp_path, monkeypatch):
         archived = add_decision(connection, project_id="one", title="Old", body="Archived")
         archive_decision(connection, project_id="one", decision_id=archived)
     return ["export", "--db", str(db), "--project", "one", "--output", "report.txt"]
+
+
+@pytest.mark.parametrize("mode", ["markdown", "jsonl", "plugin", "installed"])
+def test_export_json_summary_preserves_output(export_args, tmp_path, monkeypatch, mode):
+    from agentmemory.plugins import registry
+
+    runner = CliRunner()
+    template = str(Path(__file__).resolve().parents[1] / "examples" / "plugins" / "decision-summary.toml")
+    args = []
+    if mode == "installed":
+        monkeypatch.setattr(registry, "registry_path", lambda: tmp_path / "plugins.db")
+        scope = export_args[1:5]
+        assert runner.invoke(app, ["plugin", "install", template, *scope]).exit_code == 0
+        assert runner.invoke(app, ["plugin", "enable", "decision-summary", *scope]).exit_code == 0
+        args = ["--installed", "decision-summary"]
+    elif mode == "plugin":
+        args = ["--plugin", template]
+    elif mode == "jsonl":
+        args = ["--format", mode]
+
+    plain = runner.invoke(app, [*export_args[:-1], "plain.txt", *args])
+    assert plain.exit_code == 0 and plain.output == "Exported 1 decisions. Skipped 3 needing review.\n"
+    result = runner.invoke(app, [*export_args, *args, "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"format": mode, "decisions": 1, "skipped_review": 3, "created": True}
+    assert (tmp_path / "report.txt").read_bytes() == (tmp_path / "plain.txt").read_bytes()
+
+
+def test_portable_json_summary_matches_bundle(export_args, tmp_path):
+    from agentmemory.error_memory import save_error
+    from agentmemory.exporters import compute_portable_digest
+
+    with closing(sqlite3.connect(tmp_path / "memory.db")) as conn, conn:
+        save_error(conn, "one", "Private problem", "Private resolution")
+    result = CliRunner().invoke(app, [*export_args, "--format", "portable", "--json"])
+    assert result.exit_code == 0, result.output
+    bundle = json.loads((tmp_path / "report.txt").read_bytes())
+    assert json.loads(result.output) == {
+        "format": "portable", "schema_version": 1, "decisions": 1, "errors": 1,
+        "skipped_review": 3, "created": True, "digest": compute_portable_digest(bundle["records"]),
+    }
+    assert json.loads(result.output)["digest"] == bundle["integrity"]["digest"]
+
+
+@pytest.mark.parametrize("mode", ["portable", "markdown", "jsonl"])
+def test_empty_export_json_creates_no_file(export_args, tmp_path, mode):
+    export_args[4] = "empty"
+    result = CliRunner().invoke(app, [*export_args, "--format", mode, "--json"])
+    assert result.exit_code == 0, result.output
+    expected = {"format": mode, "decisions": 0, "skipped_review": 0, "created": False}
+    if mode == "portable":
+        expected.update(schema_version=1, errors=0, digest=None)
+    assert json.loads(result.output) == expected
+    assert not (tmp_path / "report.txt").exists()
+
+
+def test_export_json_errors_are_safe(export_args, tmp_path):
+    runner = CliRunner()
+    path = tmp_path / "report.txt"
+    path.write_bytes(b"existing")
+    result = runner.invoke(app, [*export_args, "--json"])
+    assert result.exit_code == 1 and path.read_bytes() == b"existing"
+    assert json.loads(result.output) == {"error": "Output already exists. Choose a new path."}
+    path.unlink()
+
+    secret = "api_key=synthetic-test-value-42"
+    with closing(sqlite3.connect(tmp_path / "memory.db")) as conn, conn:
+        conn.execute("INSERT INTO decisions(project_id,title,body) VALUES ('one','Legacy',?)", (secret,))
+    result = runner.invoke(app, [*export_args, "--json"])
+    assert result.exit_code == 1 and not path.exists()
+    assert json.loads(result.output) == {"error": "Potential secret detected. Export cancelled."}
+
+
+@pytest.mark.parametrize(("change", "code"), [("conflict", 2), ("plugin", 2), ("database", 1), ("output", 1)])
+def test_export_json_invalid_inputs_hide_paths(export_args, tmp_path, change, code):
+    private = str(tmp_path / "private-name")
+    if change == "database":
+        (tmp_path / "memory.db").write_bytes(b"invalid database")
+    elif change == "output":
+        export_args[-1] = str(tmp_path / "private-name" / "report.txt")
+    else:
+        export_args.extend(["--plugin", private])
+        if change == "conflict":
+            export_args.extend(["--format", "jsonl"])
+    result = CliRunner().invoke(app, [*export_args, "--json"])
+    assert result.exit_code == code
+    assert set(json.loads(result.output)) == {"error"}
+    assert "private-name" not in result.output and "memory.db" not in result.output
+    assert not (tmp_path / "report.txt").exists()
+
+
+def test_portable_json_error_only_bundle_is_created(export_args, tmp_path):
+    from agentmemory.error_memory import save_error
+
+    with closing(sqlite3.connect(tmp_path / "memory.db")) as conn, conn:
+        save_error(conn, "errors-only", "Private error", "Private fix")
+    export_args[4] = "errors-only"
+    result = CliRunner().invoke(app, [*export_args, "--format", "portable", "--json"])
+    assert result.exit_code == 0, result.output
+    bundle = json.loads((tmp_path / "report.txt").read_bytes())
+    assert json.loads(result.output) == {
+        "format": "portable", "schema_version": 1, "decisions": 0, "errors": 1,
+        "skipped_review": 0, "created": True, "digest": bundle["integrity"]["digest"],
+    }
 
 
 def test_scoped_jsonl_and_existing_destination(export_args, tmp_path):

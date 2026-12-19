@@ -1,11 +1,13 @@
 import json
 import sqlite3
+from contextlib import contextmanager, nullcontext, redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 import typer
 
 from ..error_memory import search_errors
-from ..exporters import Format, renderer, write_export, write_portable_export
+from ..exporters import PORTABLE_SCHEMA_VERSION, Format, renderer, write_export, write_portable_export
 from ..importers import ImportValidationError, import_portable_bundle, load_portable_bundle
 from ..project import default_database_path
 from ..secret_filter import SecretDetectedError
@@ -16,16 +18,43 @@ from ..plugins.registry import export_renderer
 from .recall import _memory
 
 
+@contextmanager
+def _export_errors(as_json: bool):
+    code = 1
+    try:
+        # The shared project and memory helpers print diagnostics before raising Exit.
+        with redirect_stderr(StringIO()) if as_json else nullcontext():
+            yield
+        return
+    except typer.Exit as error:
+        if not as_json:
+            raise
+        code = error.exit_code
+        message = "Could not access project memory."
+    except SecretDetectedError:
+        message = "Potential secret detected. Export cancelled."
+    except FileExistsError:
+        message = "Output already exists. Choose a new path."
+    except ValueError as error:
+        code = 2
+        message = "Invalid export options or data." if as_json else str(error)
+    except (OSError, sqlite3.Error):
+        message = "Could not read the plugin or write the export."
+    typer.echo(json.dumps({"error": message}) if as_json else message, err=not as_json)
+    raise typer.Exit(code)
+
+
 def export(
     output: Path = typer.Option(..., "--output", help="New local file to create."),
     output_format: Format | None = typer.Option(None, "--format", help="Built-in format. Defaults to Markdown."),
     plugin: Path | None = typer.Option(None, "--plugin", help="Local TOML export template."),
     installed: str | None = typer.Option(None, "--installed", help="Enabled project export plugin."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON summary."),
     db: DatabaseOption = None,
     project: ProjectOption = None,
 ):
     """Export current project decisions, omitting archived records and those needing review."""
-    try:
+    with _export_errors(as_json):
         if installed is not None and (plugin is not None or output_format is not None):
             raise ValueError("Choose one of --format, --plugin or --installed.")
         if output_format == Format.portable:
@@ -65,6 +94,18 @@ def export(
                     )
             summary = write_portable_export(output, eligible_decisions, errors)
             skipped = len(documents) - int(summary["decisions"])
+            if as_json:
+                created = bool(summary["decisions"] or summary["errors"])
+                typer.echo(json.dumps({
+                    "format": "portable",
+                    "schema_version": PORTABLE_SCHEMA_VERSION,
+                    "decisions": summary["decisions"],
+                    "errors": summary["errors"],
+                    "skipped_review": skipped,
+                    "created": created,
+                    "digest": summary["digest"] if created else None,
+                }))
+                return
             typer.echo(
                 f"Exported {summary['decisions']} decisions and {summary['errors']} errors "
                 f"(portable schema v1, sha256 {summary['digest'][:12]}). "
@@ -87,18 +128,16 @@ def export(
             record for record, evidence, peers in matches if not decision_review(checkout, evidence, peers)
         )
         count = write_export(output, eligible, render)
-    except SecretDetectedError:
-        typer.echo("Potential secret detected. Export cancelled.", err=True)
-        raise typer.Exit(1) from None
-    except FileExistsError:
-        typer.echo("Output already exists. Choose a new path.", err=True)
-        raise typer.Exit(1) from None
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(2) from error
-    except (OSError, sqlite3.Error):
-        typer.echo("Could not read the plugin or write the export.", err=True)
-        raise typer.Exit(1) from None
+    if as_json:
+        mode = (output_format or Format.markdown).value
+        if installed is not None:
+            mode = "installed"
+        elif plugin is not None:
+            mode = "plugin"
+        typer.echo(json.dumps({
+            "format": mode, "decisions": count, "skipped_review": len(documents) - count, "created": bool(count),
+        }))
+        return
     typer.echo(f"Exported {count} decisions. Skipped {len(documents) - count} needing review.")
     if not count:
         typer.echo("No file created.")

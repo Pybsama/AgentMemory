@@ -53,6 +53,18 @@ agentmemory import ./portable-memory.json --yes
 
 Existing `--format jsonl` and `--format markdown` exports remain unchanged for backward compatibility.
 
+Add `--json` to read a summary on stdout without changing the file written to `--output`:
+
+```sh
+agentmemory export --format portable --output ./new-bundle.json --json
+```
+
+The summary reports `format` (`markdown`, `jsonl`, `plugin`, `installed` or `portable`), `decisions`,
+`skipped_review` and `created`. Portable exports also report `schema_version`, `errors` (Error Memory
+count) and the full SHA-256 `digest` stored in the bundle's integrity field. Empty exports create
+no file and report `created: false` with a null portable digest. Export failures return a nonzero
+exit code and an `error` message without disclosing record contents or local paths.
+
 Portable bundles include:
 - Active review-free decisions (titles, bodies, and decision key/value positions) and project-scoped Error Memory pairs.
 - `schema_version` (`1`) and a canonical SHA-256 `integrity` digest. Note: the SHA-256 digest detects accidental corruption or modification, **not** cryptographic authorship or authenticity. Always inspect untrusted bundles before importing.
