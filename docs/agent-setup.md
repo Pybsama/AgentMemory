@@ -18,15 +18,15 @@ The client decides whether to follow these instructions. Setup does not install 
 
 When saving a handoff, return the checkpoint ID and session ID to the user. In the next session pass exactly one ID to `session_resume`. A request for the latest checkpoint needs the session ID.
 
-For the [published 0.3.0 package](https://pypi.org/project/agentmemory-local/0.3.0/), use the following in your target Git worktree. Keep the tool environment installed. Replace `codex` with `claude`, `cursor`, or `vscode` (`.vscode/mcp.json`) as appropriate.
+For the [published 0.3.1 package](https://pypi.org/project/agentmemory-local/0.3.1/), use the following in your target Git worktree. Keep the tool environment installed. Replace `codex` with `claude`, `cursor`, or `vscode` (`.vscode/mcp.json`) as appropriate.
 
 ```sh
-uv tool install agentmemory-local==0.3.0
+uv tool install agentmemory-local==0.3.1
 agentmemory setup --client codex
 agentmemory doctor --mcp
 ```
 
-To preview the resolved command, arguments, and target configuration path without touching disk or `.git/info/exclude`, pass `--dry-run`. To register via `uvx` with isolated Python startup (`--no-config` and `python -I`, pinning `agentmemory-local==0.3.0`), pass `--uvx`:
+To preview the resolved command, arguments, and target configuration path without touching disk or `.git/info/exclude`, pass `--dry-run`. To register via `uvx` with isolated Python startup (`--no-config` and `python -I`, pinning `agentmemory-local==0.3.1`), pass `--uvx`:
 
 ```sh
 agentmemory setup --client codex --uvx --dry-run

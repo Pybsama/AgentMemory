@@ -2,9 +2,11 @@
 
 AgentMemory exposes decision storage, retrieval, search and structured session handoff through the official Python MCP SDK. The host launches one local process bound to a Git worktree. Tool calls use the same SQLite database and Git project identity as the CLI.
 
+Find [AgentMemory 0.3.1 in the Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.emirhannavdar%2Fagentmemory/versions/0.3.1). The server requires an absolute `--worktree` path. Pass `--db` to use a specific SQLite file.
+
 ## Preflight, risk, diff, and architecture tools
 
-`agentmemory-local` `0.3.0` exposes **16** local MCP tools (7 memory/error/session tools and 9 read-only Git tools; `0.2.0` exposed 14 and `0.1.0` exposed 12; verify live with `agentmemory doctor --mcp`). The Git tools take direct arguments and read an operator-approved snapshot with the bound project database. A stale or missing scan returns a state and guidance. Do not silently refresh it.
+`agentmemory-local` `0.3.1` exposes **16** local MCP tools (7 memory/error/session tools and 9 read-only Git tools; `0.2.0` exposed 14 and `0.1.0` exposed 12; verify live with `agentmemory doctor --mcp`). The Git tools take direct arguments and read an operator-approved snapshot with the bound project database. A stale or missing scan returns a state and guidance. Do not silently refresh it.
 
 | Tool | Example arguments |
 | --- | --- |
@@ -76,7 +78,7 @@ Or launch with `uvx` using isolated Python startup (equivalent to `agentmemory s
       "args": [
         "--no-config",
         "--from",
-        "agentmemory-local==0.3.0",
+        "agentmemory-local==0.3.1",
         "python",
         "-I",
         "-m",

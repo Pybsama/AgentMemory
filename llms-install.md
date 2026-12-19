@@ -25,7 +25,7 @@ Add the following entry to the MCP client's server configuration (for example Cl
       "args": [
         "--no-config",
         "--from",
-        "agentmemory-local==0.3.0",
+        "agentmemory-local==0.3.1",
         "python",
         "-I",
         "-m",
@@ -49,7 +49,7 @@ For VS Code (`.vscode/mcp.json`), use `"servers"` and `"type": "stdio"`:
       "args": [
         "--no-config",
         "--from",
-        "agentmemory-local==0.3.0",
+        "agentmemory-local==0.3.1",
         "python",
         "-I",
         "-m",
@@ -67,7 +67,7 @@ Optional custom database path outside the repository: append `"--db", "<ABSOLUTE
 ## 3. Alternative CLI tool install & automated client setup
 
 ```sh
-uv tool install agentmemory-local==0.3.0
+uv tool install agentmemory-local==0.3.1
 agentmemory doctor --mcp --json
 ```
 
@@ -80,6 +80,6 @@ agentmemory setup --client vscode --uvx
 
 ## 4. Verify without creating a database
 
-1. Run `agentmemory doctor --mcp --json` inside `<WORKTREE_PATH>` and confirm `"ok": true` and `MCP stdio` status `"PASS"` (16 tools in `0.3.0`).
+1. Run `agentmemory doctor --mcp --json` inside `<WORKTREE_PATH>` and confirm `"ok": true` and `MCP stdio` status `"PASS"` (16 tools in `0.3.1`).
 2. Reload the client / MCP server list and call `memory_search` with a read-only query to confirm connectivity without writing test records.
 3. To enable read-only Git Intelligence tools (`git_overview`, `git_findings`, `git_preflight`, `git_diff_preflight`, `git_architecture`, `git_architecture_diff`, `git_dependency_history`), ask the user to run `agentmemory git scan --limit 200` inside `<WORKTREE_PATH>`. MCP calls never trigger implicit scans or `git fetch`.

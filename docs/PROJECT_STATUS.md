@@ -1,10 +1,21 @@
 # Project status
 
-Updated **2026-12-19**. Current stable PyPI & Official MCP Registry release **0.3.0** (`16` MCP tools, snapshot `FORMAT = 11`). Phase 2 host validation continues.
+Updated **2026-12-19**. Current stable PyPI & Official MCP Registry release **0.3.1** (`16` MCP tools, snapshot `FORMAT = 11`). Phase 2 host validation continues.
 
-## In preparation — 0.3.1
+## Stable release 0.3.1
 
-The source checkout adds JSON export summaries and validates portable exports against the reader's limits before writing. The 16 MCP tools, portable schema v1, database schema and Git snapshot format 11 are unchanged. Publication and cross-platform release validation are pending. See the [release checklist](stable-release-checklist.md).
+[PyPI](https://pypi.org/project/agentmemory-local/0.3.1/) · [Release and checksums](https://github.com/emirhannavdar/AgentMemory/releases/tag/v0.3.1) · [TestPyPI](https://test.pypi.org/project/agentmemory-local/0.3.1/) · [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.emirhannavdar%2Fagentmemory/versions/0.3.1)
+
+Portable exports validate the reader's limits before writing. Scripts can use [JSON export summaries](database-backup.md#export-summaries-031) to check counts and integrity. Upgrading from 0.3.0 keeps portable v1, the database schema, all 16 MCP tools and Git snapshot format 11 unchanged.
+
+- [Release validation](https://github.com/emirhannavdar/AgentMemory/actions/runs/50467565095) for [4591381](https://github.com/emirhannavdar/AgentMemory/commit/4591381ccf27caf465444559abea4f59450d5ad6) passed on Ubuntu, Windows and macOS. Each platform reported 363 passed and 21 skipped in the core suite and verified isolated setup, wheel and source installs.
+- [TestPyPI](https://github.com/emirhannavdar/AgentMemory/actions/runs/50468645685) and [PyPI](https://github.com/emirhannavdar/AgentMemory/actions/runs/50468945757) published the same files as the GitHub release. A fresh PyPI install on Windows 11 with Python 3.12.15 passed CLI, doctor, Dashboard asset, plugin, Git, MCP search and checkpoint/resume checks.
+- [Registry validation](https://github.com/emirhannavdar/AgentMemory/actions/runs/50469300855) and [publication](https://github.com/emirhannavdar/AgentMemory/actions/runs/50469348560) succeeded. Both the versioned and latest Registry records returned `io.github.emirhannavdar/agentmemory@0.3.1` with `agentmemory-local` over stdio.
+
+```text
+48879d4653567a6b61f263849efec804dc9f5c1d7a91b1c138ad468390ef6fa0  agentmemory_local-0.3.1-py3-none-any.whl
+b6cb15ff8fd920ad5223481742223427a286c241de7d101aedf6ac15a47e2b64  agentmemory_local-0.3.1.tar.gz
+```
 
 ## Stable release 0.3.0
 

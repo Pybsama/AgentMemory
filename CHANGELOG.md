@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### 0.3.1 maintenance changes
+## [v0.3.1](https://github.com/emirhannavdar/AgentMemory/releases/tag/v0.3.1) - 2026-12-19
 
 - Add a privacy-safe `agentmemory export --json` summary for scripts, including portable bundle counts and digest (#145, PR #157 by `@k48561276-a11y`).
 - Check portable v1 record counts, text fields, decision positions and final UTF-8 size before publishing a file. Invalid exports fail without overwriting the destination or dropping records to fit.

@@ -1,18 +1,18 @@
 # Roadmap
 
-## Current stable track (`0.3.0`)
+## Current stable track (`0.3.1`)
 
 - **Previous stable releases:** `0.1.0` (local SQLite/FTS5 memory, checkpoints, Memory Health, TOML plugins, Git Intelligence, 12 stdio MCP tools — [PROJECT_STATUS.md](PROJECT_STATUS.md#stable-release-010)) and `0.2.0` (Historical Risk, Git Architecture, Git Diff Preflight + V1 reintroduction checks, CLI byte budgets, Official MCP Registry, 14 stdio MCP tools — [PROJECT_STATUS.md](PROJECT_STATUS.md#stable-release-020)).
-- **Included in `0.3.0` (`16` MCP tools, snapshot `FORMAT = 11`):**
+- **Included in `0.3.1` (`16` MCP tools, snapshot `FORMAT = 11`):**
   - Opt-in declarative TOML [Decision Guardrails](plugins.md#decision-guardrails) for manifest dependencies and static architecture boundaries across Health, Preflight, Diff Preflight, MCP, and Dashboard (#90, #129).
   - Worktree-scoped VS Code MCP setup (`agentmemory setup --client vscode`, `.vscode/mcp.json`) alongside Codex, Claude Code, and Cursor (#131).
   - Read-only [local branch history preview](git-history-intelligence.md#preview-history-unique-to-other-local-branches-source-checkout) (`agentmemory git branches [--only-diverged]`) outside `HEAD` (#78, #128).
-  - Versioned [portable memory export & import](database-backup.md#portable-memory-export-and-import-source-checkout) (`export --format portable`, `import --dry-run`) with SHA-256 integrity checks, secret re-filtering, and transactional rollback (#91).
+  - Versioned [portable memory export & import](database-backup.md#portable-memory-export-and-import) (`export --format portable`, `import --dry-run`) with SHA-256 integrity checks, secret re-filtering, and transactional rollback (#91).
   - Privacy-safe `agentmemory doctor --json` (#144), read-only `agentmemory cleanup --report [--json]` (#123), `plugin list/validate --json` (#127), Dashboard Memory health **Copy CLI command** button (#130), Dashboard `Ctrl+K` command palette 60-result overflow refinement hint (#33), and ~20x faster Windows single-project backup staging (#94).
   - Static JS/TS relative imports (#67), npm dependency groups (#43), HEAD vs historical scan coverage breakdowns (`FORMAT = 11`, #44), dependency timelines (`git_dependency_history`, #88), saved architecture comparisons (`git_architecture_diff`, #89), interactive graph selection (#93), `uvx` setup (#92), and [Python CLI names and aliases](git-history-intelligence.md#discover-python-cli-commands-source-checkout) (#42).
-- **In preparation for 0.3.1** — JSON export summaries (#145, PR #157), consistent portable v1 validation and mutually exclusive export options.
+- **[Shipped in 0.3.1](PROJECT_STATUS.md#stable-release-031)** — JSON export summaries (#145, PR #157), consistent portable v1 validation and mutually exclusive export options.
 - **Planned / in-progress directions (no promised release date):**
-  - Collect reproducible reports on `0.3.0` setup, guardrails, missing evidence, and stale decisions; prioritize data loss, cross-project leakage, and incorrect evidence over feature requests.
+  - Collect reproducible reports on `0.3.1` setup, guardrails, missing evidence, and stale decisions; prioritize data loss, cross-project leakage, and incorrect evidence over feature requests.
   - Evaluate Go/Rust manifest discovery (#132), historical decision impact views (#121), preflight `--explain` payloads (#122), reproducible synthetic benchmarks (#124), and live Claude Code / Cursor / VS Code handoffs.
 
 ## Open contribution tracks

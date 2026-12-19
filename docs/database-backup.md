@@ -41,7 +41,9 @@ Both commands use `AGENTMEMORY_DB` or the standard database path when `--db` is 
 
 Restoring preserves Git project registrations as saved. Automatic project lookup still depends on the original Git directory path and filesystem identity. Copying the database to a different machine or opening a different clone does not rebind those registrations.
 
-## Portable memory export and import (source checkout)
+<a id="portable-memory-export-and-import-source-checkout"></a>
+
+## Portable memory export and import
 
 When moving curated decisions and Error Memory between independent clones, machines, or named projects without copying raw SQLite files or local Git paths, use the versioned portable format:
 

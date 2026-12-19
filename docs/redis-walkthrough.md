@@ -2,10 +2,10 @@
 
 [Watch the 21-second demo](assets/git-intelligence.mp4) · [Animated walkthrough](assets/git-intelligence.gif) · [Git Intelligence guide](git-history-intelligence.md)
 
-Recreate three commits in a disposable repository. The program uses the installed 0.3.0 CLI, a temporary SQLite file outside the worktree and a synthetic author. You need Python 3.12+, Git and [uv](https://docs.astral.sh/uv/). No Redis server, model or agent account is needed.
+Recreate three commits in a disposable repository. The program uses the installed 0.3.1 CLI, a temporary SQLite file outside the worktree and a synthetic author. You need Python 3.12+, Git and [uv](https://docs.astral.sh/uv/). No Redis server, model or agent account is needed.
 
 ```sh
-uv tool install agentmemory-local==0.3.0
+uv tool install agentmemory-local==0.3.1
 ```
 
 Save this as `redis_demo.py` outside your project. Run `python redis_demo.py` for a terminal-only check or `python redis_demo.py --dashboard` for the interactive version. Everything created inside the temporary directory is removed when the program exits.
