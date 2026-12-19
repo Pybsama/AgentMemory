@@ -6,14 +6,15 @@ from pathlib import Path
 
 import typer
 
+from ..conflicts import active_positions
 from ..error_memory import search_errors
 from ..exporters import PORTABLE_SCHEMA_VERSION, Format, renderer, write_export, write_portable_export
 from ..importers import ImportValidationError, import_portable_bundle, load_portable_bundle
 from ..portable import PortableValidationError
 from ..project import default_database_path
 from ..secret_filter import SecretDetectedError
-from ..storage import decision_search_match, list_search_documents
-from .context import DatabaseOption, ProjectOption, _project_scope, _read_checkout, decision_review
+from ..storage import decision_search_match, list_document_evidence, list_search_documents
+from .context import DatabaseOption, ProjectOption, _project_scope, _read_checkout, _review, decision_review
 from .plugins import project_key
 from ..plugins.registry import export_renderer
 from .recall import _memory
@@ -64,38 +65,30 @@ def export(
         if output_format == Format.portable:
             with _memory(db, project) as (connection, project_id):
                 documents = list_search_documents(connection, project_id, archived=False)
-                matches = [
-                    decision_search_match(connection, project_id, {"id": key, "title": title, "body": body})
-                    for key, title, body in documents
-                ]
-                has_positions = (
-                    connection.execute(
-                        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'decision_positions'"
-                    ).fetchone()
-                    is not None
-                )
-                positions: dict[int, tuple[str | None, str | None]] = {}
-                if has_positions:
-                    for did, d_key, d_val in connection.execute(
-                        "SELECT decision_id, decision_key, decision_value FROM decision_positions "
-                        "WHERE project_id = ? AND revision_number = 0",
-                        (project_id,),
-                    ).fetchall():
-                        positions[did] = (d_key, d_val)
+                evidence = list_document_evidence(connection, project_id, documents)
+                positions = dict(active_positions(connection, project_id))
                 errors = search_errors(connection, project_id)
-            checkout = _read_checkout() if any(evidence or peers for _, evidence, peers in matches) else None
+
+            # A stale peer cannot cause a conflict. Review each source once, then
+            # group the remaining values instead of building all pairs of peers.
+            checkout = _read_checkout() if evidence else None
+            stale = {did for did, item in evidence.items() if _review(checkout, item)}
+            values: dict[str, set[str]] = {}
+            for did, position in positions.items():
+                if did not in stale:
+                    values.setdefault(position.key, set()).add(position.value)
+
             eligible_decisions = []
-            for record, evidence, peers in matches:
-                if not decision_review(checkout, evidence, peers):
-                    d_key, d_val = positions.get(int(record["id"]), (None, None))
-                    eligible_decisions.append(
-                        {
-                            "title": record["title"],
-                            "body": record["body"],
-                            "decision_key": d_key,
-                            "decision_value": d_val,
-                        }
-                    )
+            for did, title, body in documents:
+                position = positions.get(did)
+                if did in stale or (position and len(values[position.key]) > 1):
+                    continue
+                eligible_decisions.append({
+                    "title": title,
+                    "body": body,
+                    "decision_key": position.key if position else None,
+                    "decision_value": position.value if position else None,
+                })
             summary = write_portable_export(output, eligible_decisions, errors)
             skipped = len(documents) - int(summary["decisions"])
             if as_json:

@@ -55,18 +55,68 @@ def test_export_json_summary_preserves_output(export_args, tmp_path, monkeypatch
     assert (tmp_path / "report.txt").read_bytes() == (tmp_path / "plain.txt").read_bytes()
 
 
+@pytest.mark.parametrize("count", [100, 1000])
+def test_portable_export_batches_reads(tmp_path, monkeypatch, count):
+    db = tmp_path / "memory.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        initialize_storage(conn)
+        conn.executemany(
+            "INSERT INTO decisions (project_id, title, body) VALUES ('one', ?, 'body')",
+            ((str(i),) for i in range(count)),
+        )
+
+    statements = []
+    connect = sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    result = CliRunner().invoke(app, [
+        "export", "--db", str(db), "--project", "one", "--format", "portable",
+        "--output", str(tmp_path / "bundle.json"), "--json",
+    ])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["decisions"] == count
+    assert statements[0] == "BEGIN"
+    # One project batch, including schema probes, positions and errors.
+    assert len(statements) <= 10
+
+
 def test_portable_json_summary_matches_bundle(export_args, tmp_path):
     from agentmemory.error_memory import save_error
     from agentmemory.exporters import compute_portable_digest
 
     with closing(sqlite3.connect(tmp_path / "memory.db")) as conn, conn:
         save_error(conn, "one", "Private problem", "Private resolution")
+        save_error(conn, "two", "Other problem", "Other resolution")
+        for value in ("old", "current", "stale", "other"):
+            project = "two" if value == "other" else "one"
+            did = add_decision(
+                conn, project_id=project, title=value, body="Choice",
+                decision_key="engine", decision_value=value,
+                evidence=DecisionEvidence("b" * 40, ()) if value == "stale" else None,
+            )
+            if value == "old":
+                archive_decision(conn, project_id=project, decision_id=did)
+        add_decision(conn, project_id="one", title="Also current", body="Same value",
+                     decision_key="engine", decision_value="current")
     result = CliRunner().invoke(app, [*export_args, "--format", "portable", "--json"])
     assert result.exit_code == 0, result.output
     bundle = json.loads((tmp_path / "report.txt").read_bytes())
+    assert bundle["records"] == {
+        "decisions": [
+            {"title": "Yerel hafıza", "body": "Keep $title\nlocal.", "decision_key": None, "decision_value": None},
+            {"title": "current", "body": "Choice", "decision_key": "engine", "decision_value": "current"},
+            {"title": "Also current", "body": "Same value", "decision_key": "engine", "decision_value": "current"},
+        ],
+        "errors": [{"error": "Private problem", "solution": "Private resolution"}],
+    }
     assert json.loads(result.output) == {
-        "format": "portable", "schema_version": 1, "decisions": 1, "errors": 1,
-        "skipped_review": 3, "created": True, "digest": compute_portable_digest(bundle["records"]),
+        "format": "portable", "schema_version": 1, "decisions": 3, "errors": 1,
+        "skipped_review": 4, "created": True, "digest": compute_portable_digest(bundle["records"]),
     }
     assert json.loads(result.output)["digest"] == bundle["integrity"]["digest"]
 

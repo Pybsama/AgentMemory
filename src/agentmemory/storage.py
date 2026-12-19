@@ -443,6 +443,29 @@ def search_decisions(
     ]
 
 
+def _decode_evidence(commit: str, sources: str) -> DecisionEvidence:
+    return DecisionEvidence(commit, tuple((path, digest) for path, digest in json.loads(sources)))
+
+
+def list_document_evidence(
+    connection: sqlite3.Connection, project_id: str, documents: list[SearchDocument],
+) -> dict[int, DecisionEvidence]:
+    """Read current project evidence in one batch, decoding only the selected documents."""
+    if not documents or connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'decision_evidence'"
+    ).fetchone() is None:
+        return {}
+    ids = {decision_id for decision_id, _, _ in documents}
+    rows = connection.execute(
+        """
+        SELECT decision_id, git_commit, sources FROM decision_evidence
+        WHERE project_id = ? AND revision_number = 0
+        """,
+        (project_id,),
+    )
+    return {did: _decode_evidence(commit, sources) for did, commit, sources in rows if did in ids}
+
+
 def get_decision_evidence(
     connection: sqlite3.Connection,
     project_id: str,
@@ -464,7 +487,7 @@ def get_decision_evidence(
     ).fetchone()
     if row is None:
         return None
-    return DecisionEvidence(row[0], tuple((path, digest) for path, digest in json.loads(row[1])))
+    return _decode_evidence(*row)
 
 
 def _write_decision_evidence(
