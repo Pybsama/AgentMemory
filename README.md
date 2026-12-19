@@ -257,7 +257,7 @@ Start with [archive suggestions](docs/dashboard.md#review-old-decisions). Revisi
 
 ### Export project decisions
 
-Use **Decisions → Export** for Markdown or JSONL, or run `agentmemory export --format portable` and `agentmemory import --dry-run` for versioned SHA-256-checked bundles covering decisions and Error Memory. Review the [export rules](docs/dashboard.md#export-project-decisions) before sharing the result.
+Use **Decisions → Export** for Markdown or JSONL, or run `agentmemory export --format portable --output bundle.json` and `agentmemory import bundle.json --dry-run` for versioned SHA-256-checked bundles covering decisions and Error Memory. See [portable limits and the JSON summary available in the source checkout](docs/database-backup.md#portable-memory-export-and-import-source-checkout). Review the [export rules](docs/dashboard.md#export-project-decisions) before sharing the result.
 
 ## How it works
 
@@ -279,8 +279,6 @@ Pick a small change, check the discussion on the issue and follow the [fork-to-P
 | Start with | Task |
 | --- | --- |
 | A benchmark runner | [#124 — Add reproducible synthetic latency, budget, and guardrail benchmark runner](https://github.com/emirhannavdar/AgentMemory/issues/124) |
-| A CLI JSON improvement | [#145 — Add --json summary output to agentmemory export](https://github.com/emirhannavdar/AgentMemory/issues/145) |
-| A UI usability tweak | [#41 — Add a copyable relative path to finding details](https://github.com/emirhannavdar/AgentMemory/issues/41) |
 | Multi-language discovery | [#132 — Add read-only Go (`go.mod`) and Rust (`Cargo.toml`) manifest dependency discovery](https://github.com/emirhannavdar/AgentMemory/issues/132) |
 
 For a deeper Git challenge, add a test for a reused file name or a workspace with ambiguous package references. Check the [contribution map](CONTRIBUTING.md#contribution-map) for more options.

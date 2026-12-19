@@ -10,9 +10,10 @@
   - Versioned [portable memory export & import](database-backup.md#portable-memory-export-and-import-source-checkout) (`export --format portable`, `import --dry-run`) with SHA-256 integrity checks, secret re-filtering, and transactional rollback (#91).
   - Privacy-safe `agentmemory doctor --json` (#144), read-only `agentmemory cleanup --report [--json]` (#123), `plugin list/validate --json` (#127), Dashboard Memory health **Copy CLI command** button (#130), Dashboard `Ctrl+K` command palette 60-result overflow refinement hint (#33), and ~20x faster Windows single-project backup staging (#94).
   - Static JS/TS relative imports (#67), npm dependency groups (#43), HEAD vs historical scan coverage breakdowns (`FORMAT = 11`, #44), dependency timelines (`git_dependency_history`, #88), saved architecture comparisons (`git_architecture_diff`, #89), interactive graph selection (#93), `uvx` setup (#92), and [Python CLI names and aliases](git-history-intelligence.md#discover-python-cli-commands-source-checkout) (#42).
+- **In preparation for 0.3.1** — JSON export summaries (#145, PR #157), consistent portable v1 validation and mutually exclusive export options.
 - **Planned / in-progress directions (no promised release date):**
   - Collect reproducible reports on `0.3.0` setup, guardrails, missing evidence, and stale decisions; prioritize data loss, cross-project leakage, and incorrect evidence over feature requests.
-  - Evaluate Go/Rust manifest discovery (#132), historical decision impact views (#121), preflight `--explain` payloads (#122), reproducible synthetic benchmarks (#124), `export --json` (#145), and live Claude Code / Cursor / VS Code handoffs.
+  - Evaluate Go/Rust manifest discovery (#132), historical decision impact views (#121), preflight `--explain` payloads (#122), reproducible synthetic benchmarks (#124), and live Claude Code / Cursor / VS Code handoffs.
 
 ## Open contribution tracks
 

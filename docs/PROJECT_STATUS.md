@@ -1,6 +1,10 @@
 # Project status
 
-Updated **2026-12-18**. Current stable PyPI & Official MCP Registry release **0.3.0** (`16` MCP tools, snapshot `FORMAT = 11`). Phase 2 host validation continues.
+Updated **2026-12-19**. Current stable PyPI & Official MCP Registry release **0.3.0** (`16` MCP tools, snapshot `FORMAT = 11`). Phase 2 host validation continues.
+
+## In preparation — 0.3.1
+
+The source checkout adds JSON export summaries and validates portable exports against the reader's limits before writing. The 16 MCP tools, portable schema v1, database schema and Git snapshot format 11 are unchanged. Publication and cross-platform release validation are pending. See the [release checklist](stable-release-checklist.md).
 
 ## Stable release 0.3.0
 

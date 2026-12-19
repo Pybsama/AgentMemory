@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0.3.1 maintenance changes
+
+- Add a privacy-safe `agentmemory export --json` summary for scripts, including portable bundle counts and digest (#145, PR #157 by `@k48561276-a11y`).
+- Check portable v1 record counts, text fields, decision positions and final UTF-8 size before publishing a file. Invalid exports fail without overwriting the destination or dropping records to fit.
+- Reject conflicting export options before reading memory. Report malformed portable digests and invalid nested JSON as validation errors.
+
 ## v0.3.0
 
 Stable release expanding AgentMemory to **16 MCP tools** (`git_architecture_diff` and `git_dependency_history` added alongside the 14 tools from `0.2.0`), **Decision Guardrails**, **VS Code MCP setup (`.vscode/mcp.json`)**, **Portable Memory Export & Import**, **Local Branch History Preview**, and snapshot format **`FORMAT = 11`**. Run `agentmemory git scan` once after upgrading from `0.2.0` to refresh saved Git snapshots; saved decisions, Error Memory, checkpoints, and backups are preserved.

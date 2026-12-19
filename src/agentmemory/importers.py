@@ -4,38 +4,31 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .conflicts import DecisionPosition, normalize_key, normalize_value
+from .conflicts import DecisionPosition
 from .database.decision_duplicates import find_exact_active_decision
 from .database.store import find_git_project_id, register_git_project
 from .error_memory import initialize_errors, save_error
-from .exporters import PORTABLE_FORMAT, PORTABLE_SCHEMA_VERSION, compute_portable_digest
+from .portable import (
+    MAX_IMPORT_BYTES,
+    MAX_IMPORT_RECORDS as MAX_IMPORT_RECORDS,
+    PORTABLE_FORMAT,
+    PORTABLE_SCHEMA_VERSION,
+    PortableValidationError as ImportValidationError,
+    check_count,
+    check_size,
+    clean_decision,
+    clean_error,
+    compute_portable_digest,
+)
 from .project import GitProject
-from .secret_filter import reject_secrets
 from .storage import add_decision, initialize_storage
 
-MAX_IMPORT_BYTES = 8 * 1024 * 1024
-MAX_IMPORT_RECORDS = 5000
-_DECISION_KEYS = frozenset({"title", "body", "decision_key", "decision_value"})
-_ERROR_KEYS = frozenset({"error", "solution"})
 _TOP_KEYS = frozenset({"format", "schema_version", "exported_at", "records", "integrity"})
-
-
-class ImportValidationError(ValueError):
-    """Portable bundle failed structural, version, integrity, or safety checks."""
-
-
-def _clean_text(value, label: str, max_len: int) -> str:
-    if not isinstance(value, str):
-        raise ImportValidationError(f"Expected string for {label}.")
-    cleaned = value.strip()
-    if not 0 < len(cleaned) <= max_len:
-        raise ImportValidationError(f"{label} must be 1–{max_len} characters.")
-    reject_secrets(cleaned)
-    return cleaned
 
 
 def load_portable_bundle(source: Path) -> dict:
@@ -45,12 +38,11 @@ def load_portable_bundle(source: Path) -> dict:
 
     with source.open("rb") as stream:
         raw = stream.read(MAX_IMPORT_BYTES + 1)
-    if len(raw) > MAX_IMPORT_BYTES:
-        raise ImportValidationError(f"Import file exceeds the {MAX_IMPORT_BYTES // (1024 * 1024)} MiB limit.")
+    check_size(len(raw))
 
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ImportValidationError("Invalid UTF-8 JSON portable bundle.") from exc
 
     if not isinstance(data, dict) or not set(data) <= _TOP_KEYS:
@@ -69,58 +61,27 @@ def load_portable_bundle(source: Path) -> dict:
     raw_errors = records["errors"]
     if not isinstance(raw_decisions, list) or not isinstance(raw_errors, list):
         raise ImportValidationError("Bundle decisions and errors must be JSON arrays.")
-    if len(raw_decisions) + len(raw_errors) > MAX_IMPORT_RECORDS:
-        raise ImportValidationError(f"Bundle exceeds the {MAX_IMPORT_RECORDS} record limit.")
+    check_count(len(raw_decisions) + len(raw_errors))
 
     integrity = data.get("integrity")
     if not isinstance(integrity, dict) or integrity.get("algorithm") != "sha256":
         raise ImportValidationError("Bundle integrity block must specify algorithm sha256.")
     supplied_digest = integrity.get("digest")
-    if not isinstance(supplied_digest, str) or len(supplied_digest) != 64:
+    if not isinstance(supplied_digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", supplied_digest):
         raise ImportValidationError("Bundle integrity digest must be a 64-character SHA-256 hex string.")
-    expected_digest = compute_portable_digest(records)
+    try:
+        expected_digest = compute_portable_digest(records)
+    except (UnicodeError, RecursionError) as exc:
+        raise ImportValidationError("Invalid portable record encoding or nesting.") from exc
     if not hmac.compare_digest(supplied_digest.lower(), expected_digest):
         raise ImportValidationError("Integrity checksum mismatch. The portable bundle may be corrupted or modified.")
-
-    clean_decisions: list[dict[str, str | None]] = []
-    for idx, entry in enumerate(raw_decisions, start=1):
-        if not isinstance(entry, dict) or not set(entry) <= _DECISION_KEYS:
-            raise ImportValidationError(f"Decision #{idx} contains invalid or unsupported fields.")
-        title = _clean_text(entry.get("title"), f"decision #{idx} title", 512)
-        body = _clean_text(entry.get("body"), f"decision #{idx} body", 32768)
-        d_key = entry.get("decision_key")
-        d_val = entry.get("decision_value")
-        if (d_key is None) != (d_val is None):
-            raise ImportValidationError(f"Decision #{idx} must provide both decision_key and decision_value, or neither.")
-        pos: DecisionPosition | None = None
-        if d_key is not None and d_val is not None:
-            if not isinstance(d_key, str) or not isinstance(d_val, str):
-                raise ImportValidationError(f"Decision #{idx} key and value must be strings.")
-            reject_secrets(d_key, d_val)
-            pos = DecisionPosition(normalize_key(d_key), normalize_value(d_val))
-        clean_decisions.append(
-            {
-                "title": title,
-                "body": body,
-                "decision_key": pos.key if pos else None,
-                "decision_value": pos.value if pos else None,
-            }
-        )
-
-    clean_errors: list[dict[str, str]] = []
-    for idx, entry in enumerate(raw_errors, start=1):
-        if not isinstance(entry, dict) or set(entry) != _ERROR_KEYS:
-            raise ImportValidationError(f"Error #{idx} contains invalid or unsupported fields.")
-        err_text = _clean_text(entry.get("error"), f"error #{idx} message", 1024)
-        sol_text = _clean_text(entry.get("solution"), f"error #{idx} solution", 4096)
-        clean_errors.append({"error": err_text, "solution": sol_text})
 
     return {
         "format": PORTABLE_FORMAT,
         "schema_version": PORTABLE_SCHEMA_VERSION,
         "digest": expected_digest,
-        "decisions": clean_decisions,
-        "errors": clean_errors,
+        "decisions": [clean_decision(item, i) for i, item in enumerate(raw_decisions, 1)],
+        "errors": [clean_error(item, i) for i, item in enumerate(raw_errors, 1)],
     }
 
 

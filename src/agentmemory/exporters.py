@@ -1,6 +1,5 @@
 """Local decision export formats and versioned, data-only template plugins."""
 
-import hashlib
 import json
 import os
 import re
@@ -12,10 +11,17 @@ from tempfile import TemporaryDirectory
 from textwrap import indent
 
 from .plugins.loader import parse, read_file, template_renderer
+from .portable import (
+    PORTABLE_FORMAT,
+    PORTABLE_SCHEMA_VERSION,
+    check_count,
+    check_size,
+    clean_decision,
+    clean_error,
+    compute_portable_digest,
+)
 from .secret_filter import reject_secrets
 
-PORTABLE_FORMAT = "agentmemory-portable"
-PORTABLE_SCHEMA_VERSION = 1
 PORTABLE_INTEGRITY_NOTE = (
     "Detects accidental corruption; does not prove authorship or authenticity."
 )
@@ -73,21 +79,6 @@ def write_export(destination: Path, records: Iterable[Record], render: Renderer)
     return count
 
 
-def compute_portable_digest(records: dict[str, list[dict]]) -> str:
-    """Return a deterministic SHA-256 hex digest over the portable schema header and records."""
-    canonical = json.dumps(
-        {
-            "format": PORTABLE_FORMAT,
-            "schema_version": PORTABLE_SCHEMA_VERSION,
-            "records": records,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(canonical).hexdigest()
-
-
 def write_portable_export(
     destination: Path,
     decisions: Iterable[dict],
@@ -97,35 +88,23 @@ def write_portable_export(
     if destination.is_symlink():
         raise FileExistsError("Refusing to write through a symlink.")
 
-    clean_decisions: list[dict[str, str | None]] = []
-    for item in decisions:
-        title = str(item["title"])
-        body = str(item["body"])
-        d_key = item.get("decision_key")
-        d_val = item.get("decision_value")
-        fields = [title, body]
-        if d_key is not None:
-            fields.append(str(d_key))
-        if d_val is not None:
-            fields.append(str(d_val))
-        reject_secrets(*fields)
-        clean_decisions.append(
-            {
-                "title": title,
-                "body": body,
-                "decision_key": str(d_key) if d_key is not None else None,
-                "decision_value": str(d_val) if d_val is not None else None,
-            }
-        )
+    records = {"decisions": [], "errors": []}
+    content_bytes = 0
+    for group, items, keys, validate in (
+        ("decisions", decisions, ("title", "body", "decision_key", "decision_value"), clean_decision),
+        ("errors", errors, ("error", "solution"), clean_error),
+    ):
+        for index, item in enumerate(items, 1):
+            check_count(len(records["decisions"]) + len(records["errors"]) + 1)
+            # Database rows can contain internal metadata. Only export v1 fields.
+            record = {key: item.get(key) for key in keys}
+            validate(record, index)
+            # Bound memory before building the full JSON envelope.
+            content_bytes += sum(len(v.encode("utf-8")) for v in record.values() if v is not None)
+            check_size(content_bytes)
+            records[group].append(record)
 
-    clean_errors: list[dict[str, str]] = []
-    for item in errors:
-        err_text = str(item["error"])
-        sol_text = str(item["solution"])
-        reject_secrets(err_text, sol_text)
-        clean_errors.append({"error": err_text, "solution": sol_text})
-
-    records = {"decisions": clean_decisions, "errors": clean_errors}
+    clean_decisions, clean_errors = records["decisions"], records["errors"]
     digest = compute_portable_digest(records)
     if not clean_decisions and not clean_errors:
         return {"decisions": 0, "errors": 0, "digest": digest}
@@ -133,7 +112,7 @@ def write_portable_export(
     payload = {
         "format": PORTABLE_FORMAT,
         "schema_version": PORTABLE_SCHEMA_VERSION,
-        "exported_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "exported_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
         "records": records,
         "integrity": {
             "algorithm": "sha256",
@@ -142,12 +121,13 @@ def write_portable_export(
         },
     }
     serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    raw = serialized.encode("utf-8")
+    check_size(len(raw))
     reject_secrets(serialized)
 
     with TemporaryDirectory(dir=destination.parent, prefix=".agentmemory-") as staging:
         draft = Path(staging) / "portable.json"
         draft.touch(mode=0o600, exist_ok=False)
-        with draft.open("w", encoding="utf-8", newline="\n") as stream:
-            stream.write(serialized)
+        draft.write_bytes(raw)
         os.link(draft, destination)
     return {"decisions": len(clean_decisions), "errors": len(clean_errors), "digest": digest}

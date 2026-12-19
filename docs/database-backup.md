@@ -53,6 +53,25 @@ agentmemory import ./portable-memory.json --yes
 
 Existing `--format jsonl` and `--format markdown` exports remain unchanged for backward compatibility.
 
+### Portable v1 limits
+
+The importer accepts at most 5,000 decisions and error records combined. The entire UTF-8 file, including metadata, indentation and the final newline, must fit in 8 MiB (8,388,608 bytes). Unicode characters can occupy multiple bytes.
+
+| Field | Maximum characters after trimming |
+| --- | ---: |
+| Decision title | 512 |
+| Decision body | 32,768 |
+| Error message | 1,024 |
+| Solution | 4,096 |
+
+These fields must contain non-whitespace text. Supply both a decision key and value or omit both. Keys use up to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit. Values allow up to 128 characters after normalization.
+
+Starting with 0.3.1, an invalid or oversized export exits with code 2 before creating a file. AgentMemory never truncates records to fit. Existing destinations remain untouched. Choose only one of `--format`, `--plugin` or `--installed`. For a full local copy, use `agentmemory backup --output ./full.sqlite3` with the same `--db` if applicable. This copies the **entire database**, potentially including other projects. Keep it private.
+
+For bundles produced by earlier releases, run `agentmemory import ./portable-memory.json --dry-run` before relying on the file. Keep the source database until the destination has been checked.
+
+### Export summaries (0.3.1)
+
 Add `--json` to read a summary on stdout without changing the file written to `--output`:
 
 ```sh

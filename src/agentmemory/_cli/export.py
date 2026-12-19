@@ -9,6 +9,7 @@ import typer
 from ..error_memory import search_errors
 from ..exporters import PORTABLE_SCHEMA_VERSION, Format, renderer, write_export, write_portable_export
 from ..importers import ImportValidationError, import_portable_bundle, load_portable_bundle
+from ..portable import PortableValidationError
 from ..project import default_database_path
 from ..secret_filter import SecretDetectedError
 from ..storage import decision_search_match, list_search_documents
@@ -35,6 +36,9 @@ def _export_errors(as_json: bool):
         message = "Potential secret detected. Export cancelled."
     except FileExistsError:
         message = "Output already exists. Choose a new path."
+    except PortableValidationError as error:
+        code = 2
+        message = f"{error} Use agentmemory backup for a full database copy."
     except ValueError as error:
         code = 2
         message = "Invalid export options or data." if as_json else str(error)
@@ -55,7 +59,7 @@ def export(
 ):
     """Export current project decisions, omitting archived records and those needing review."""
     with _export_errors(as_json):
-        if installed is not None and (plugin is not None or output_format is not None):
+        if sum(value is not None for value in (output_format, plugin, installed)) > 1:
             raise ValueError("Choose one of --format, --plugin or --installed.")
         if output_format == Format.portable:
             with _memory(db, project) as (connection, project_id):
