@@ -66,6 +66,33 @@ def test_health_json_is_scoped_and_read_only(memory):
     assert before == memory.database.read_bytes()
 
 
+@pytest.mark.parametrize("outcome", ["violation", "review_required", "info", "unknown", "pass"])
+def test_health_fail_on_violation(memory, monkeypatch, outcome):
+    with closing(sqlite3.connect(memory.database)) as db, db:
+        initialize_storage(db)
+        add_decision(db, project_id="sample", title="Cache", body="Use SQLite")
+    finding = dict(rule="cache", outcome=outcome, message="Review cache")
+    monkeypatch.setattr("agentmemory.health.analyzer.evaluate_guardrails", lambda *a, **kw: [finding])
+    runner = CliRunner()
+    for flags in ([], ["--json"]):
+        args = ["health", "--db", str(memory.database), "--project", "sample", *flags]
+        default = runner.invoke(app, args)
+        assert default.exit_code == 0 and "guardrail:cache" in default.stdout
+        result = runner.invoke(app, [*args, "--fail-on-violation"])
+        assert result.exit_code == (3 if outcome == "violation" else 0), result.output
+        assert result.stdout == default.stdout
+        if flags:
+            assert json.loads(result.stdout) == analyze(memory)
+
+
+def test_health_fail_on_violation_corrupt_database(memory):
+    memory.database.write_bytes(b"damaged")
+    result = CliRunner().invoke(app, ["health", "--db", str(memory.database), "--project", "sample",
+                                      "--json", "--fail-on-violation"])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["status"] == "critical"
+
+
 def test_backup_states_legacy_and_corruption(memory, monkeypatch):
     with closing(sqlite3.connect(memory.database)) as db, db:
         db.execute("CREATE TABLE decisions(id INTEGER PRIMARY KEY, project_id TEXT, title TEXT, body TEXT)")

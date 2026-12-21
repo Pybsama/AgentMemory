@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 
+import pytest
 from mcp import Client, StdioServerParameters
 from test_git_discovery import commit, git, project as project
 from typer.testing import CliRunner
@@ -12,10 +13,97 @@ from agentmemory.git_intelligence.decision_links.service import change
 from agentmemory.git_intelligence.preflight.diff_service import analyze_diff
 from agentmemory.git_intelligence.reader import ScanError
 from agentmemory.git_intelligence.service import report as saved_report, scan
+from agentmemory.plugins import registry
+from agentmemory.preferences import scope_key
 
 
 def _items(report, kind):
     return [row for row in report["items"] if row.get("kind") == kind]
+
+
+def _redis_rule(project, monkeypatch, outcome="violation"):
+    monkeypatch.setattr(registry, "registry_path", lambda: project.database.parent / "plugins.db")
+    scope = scope_key(project.database, project.scope)
+    spec = (
+        'version=2\nname="redis-rule"\ntype="guardrail"\ndescription="Check Redis"\n'
+        '[guardrail]\nkind="dependency"\necosystem="python"\ndependency="redis"\n'
+        f'outcome="{outcome}"\nmessage="Check Redis"\n'
+    )
+    registry.change(scope, "install", data=spec.encode())
+    registry.change(scope, "enable", "redis-rule")
+
+
+@pytest.mark.parametrize("outcome", ["violation", "review_required", "info", "unknown", "pass"])
+def test_staged_fail_on_violation(project, monkeypatch, outcome):
+    root = project.directory
+    monkeypatch.chdir(root)
+    manifest = root / "pyproject.toml"
+    manifest.write_text('[project]\nname="demo"\ndependencies=[]\n')
+    commit(root, "Initial project")
+    scan(project)
+    _redis_rule(project, monkeypatch, outcome if outcome in ("info", "review_required") else "violation")
+    dep = "httpx" if outcome == "pass" else "redis"
+    manifest.write_text("[project\n" if outcome == "unknown" else f'[project]\nname="demo"\ndependencies=["{dep}"]\n')
+    git(root, "add", manifest.name)
+    runner = CliRunner()
+    for flags in ([], ["--json"]):
+        args = ["git", "preflight", "--staged", "--db", str(project.database), *flags]
+        default = runner.invoke(app, args)
+        assert default.exit_code == 0, default.output
+        # Passing rules are not included in preflight reports.
+        rows = _items(json.loads(default.stdout), "guardrail")
+        assert [r["outcome"] for r in rows] == ([] if outcome == "pass" else [outcome])
+        result = runner.invoke(app, [*args, "--fail-on-violation"])
+        assert result.exit_code == (3 if outcome == "violation" else 0), result.output
+        assert result.stdout == default.stdout
+
+
+def test_staged_fail_on_violation_before_budget(project, monkeypatch):
+    root = project.directory
+    monkeypatch.chdir(root)
+    (root / "cache.py").write_text("import sqlite3\n")
+    commit(root, "Initial project")
+    (root / "cache.py").write_text("import redis\n")
+    git(root, "add", "cache.py")
+    # Force the violation itself, not just lower-ranked rows, out of the report.
+    finding = dict(kind="guardrail", outcome="violation", message="x" * 1024)
+    monkeypatch.setattr("agentmemory.git_intelligence.preflight.diff_service.evaluate_guardrails",
+                        lambda *a, **kw: [finding])
+    args = ["git", "preflight", "--db", str(project.database), "--staged", "--byte-budget", "1024", "--json"]
+    runner = CliRunner()
+    default = runner.invoke(app, args)
+    assert default.exit_code == 0, default.output
+    report = json.loads(default.stdout)
+    assert report["omitted"] and not _items(report, "guardrail")
+    result = runner.invoke(app, [*args, "--fail-on-violation"])
+    assert result.exit_code == 3, result.output
+    assert result.stdout == default.stdout
+
+
+def test_fail_on_violation_other_targets(project, monkeypatch):
+    root = project.directory
+    monkeypatch.chdir(root)
+    manifest = root / "pyproject.toml"
+    manifest.write_text('[project]\nname="demo"\ndependencies=[]\n')
+    base = commit(root, "Initial project")
+    scan(project)
+    _redis_rule(project, monkeypatch)
+    manifest.write_text('[project]\nname="demo"\ndependencies=["redis"]\n')
+    runner = CliRunner()
+    args = ["git", "preflight", "--db", str(project.database), "--json", "--fail-on-violation"]
+
+    def check(*target):
+        result = runner.invoke(app, [*args, *target])
+        assert result.exit_code == 3, result.output
+        assert _items(json.loads(result.stdout), "guardrail")[0]["outcome"] == "violation"
+
+    check("--working-tree")
+    commit(root, "Add redis")
+    scan(project)
+    check("--base", base)
+    check("--file", manifest.name)
+    assert runner.invoke(app, [*args, "--staged", "--file", manifest.name]).exit_code == 2
+    assert runner.invoke(app, [*args, "--base", "missing-ref"]).exit_code == 1
 
 
 def test_staged_diff_preflight_catches_reintroduced_dependency_with_linked_evidence(

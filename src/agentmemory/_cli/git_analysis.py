@@ -8,6 +8,7 @@ from ..git_intelligence.branches import DEFAULT_BRANCH_LIMIT, DEFAULT_COMMIT_LIM
 from ..git_intelligence.decision_links.service import change
 from ..git_intelligence.dependency_history import analyze_dependency_history
 from ..git_intelligence.preflight.diff_service import analyze_diff
+from ..git_intelligence.preflight.ranking import fit
 from ..git_intelligence.preflight.service import analyze
 from .context import DatabaseOption
 from .git import Json, run
@@ -78,6 +79,9 @@ def preflight(
     depth: Depth = 1,
     byte_budget: ByteBudget = None,
     as_json: Json = False,
+    fail_on_violation: bool = typer.Option(
+        False, "--fail-on-violation", help="Exit with code 3 when any Decision Guardrail reports a violation."
+    ),
 ):
     """Review decisions, historical evidence, reintroductions and tests before editing or committing."""
     diff_modes = [
@@ -91,25 +95,36 @@ def preflight(
     if diff_modes and file:
         typer.echo("Do not combine --file with --staged, --working-tree, or --base.", err=True)
         raise typer.Exit(2)
-    if diff_modes:
-        target = diff_modes[0]
-        run(
-            db,
-            as_json,
-            lambda m: analyze_diff(
-                m,
-                target=target,
-                base_ref=base or "",
-                depth=depth,
-                include_risk=include_risk,
-                budget=byte_budget,
-            ),
-        )
-        return
-    if not file:
+    if not diff_modes and not file:
         typer.echo("Provide --file PATH or one of --staged, --working-tree, or --base REF.", err=True)
         raise typer.Exit(2)
-    run(db, as_json, lambda m: analyze(m, "preflight", files=file, depth=depth, budget=byte_budget))
+
+    violation = False
+
+    def execute(memory):
+        nonlocal violation
+        # A budget can omit even the highest-ranked finding. Inspect the same
+        # snapshot we print, deferring truncation only when the flag is set.
+        budget = None if fail_on_violation else byte_budget
+        if diff_modes:
+            report = analyze_diff(
+                memory, target=diff_modes[0], base_ref=base or "", depth=depth,
+                include_risk=include_risk, budget=budget,
+            )
+        else:
+            report = analyze(memory, "preflight", files=file, depth=depth, budget=budget)
+        if fail_on_violation:
+            violation = any(
+                item["kind"] == "guardrail" and item.get("outcome") == "violation"
+                for item in report["items"]
+            )
+            if byte_budget is not None:
+                return fit(report, byte_budget)
+        return report
+
+    run(db, as_json, execute)
+    if violation:
+        raise typer.Exit(3)
 
 
 @git.command()

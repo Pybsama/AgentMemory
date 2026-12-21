@@ -22,6 +22,17 @@ When a saved scan is available, deterministic V1 reintroduction detection checks
 
 Every reintroduction item cites the historical commit SHA, any linked decision or error IDs, and an explicit limitation noting that a historical removal or revert explains *what* changed rather than *why*. Removed configuration-key and function-level similarity checks are outside V1.
 
+## Use Decision Guardrails in hooks or CI
+
+```sh
+agentmemory git preflight --staged --fail-on-violation
+agentmemory health --json --fail-on-violation
+```
+
+By default, a guardrail violation does not change the exit code. With `--fail-on-violation`, both commands print the usual report, then exit `3` if any guardrail reports `violation`. This works with `--file`, `--staged`, `--working-tree` and `--base`. Preflight checks the findings before applying `--byte-budget`, so a violation can block the hook even if the report omits it. Rerun without the budget to see all findings.
+
+`review_required`, `info`, `pass` and `unknown` do not trigger exit `3`. An `unknown` result means coverage was insufficient, not that the check passed. Runtime errors and critical health failures still exit `1`; usage errors exit `2`.
+
 ## Historical risk analysis
 
 Included in `0.2.0` and later. Run these commands in the target repository, replacing the checkout and file paths. Use the same `--db` for both commands if you use a custom database.
