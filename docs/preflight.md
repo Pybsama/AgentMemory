@@ -33,6 +33,21 @@ By default, a guardrail violation does not change the exit code. With `--fail-on
 
 `review_required`, `info`, `pass` and `unknown` do not trigger exit `3`. An `unknown` result means coverage was insufficient, not that the check passed. Runtime errors and critical health failures still exit `1`; usage errors exit `2`.
 
+## Explaining priority tiers and budget omissions
+
+Pass `--explain` to `agentmemory git preflight` (with `--file`, `--staged`, `--working-tree`, or `--base`, and optionally `--byte-budget` and `--json`) to inspect item priority tiers and count-only omission boundaries:
+
+```sh
+agentmemory git preflight --file auth.py --explain --json
+agentmemory git preflight --staged --byte-budget 1024 --explain --json
+```
+
+Default CLI and MCP preflight responses remain unchanged when `--explain` is omitted. When enabled:
+
+- Each returned item includes `explain` with its integer `priority_tier` (lower values rank first), `reason`, and any tier driver (`guardrail_outcome`, `risk_level`, or `review_status`).
+- The top-level `explanation` object summarizes `budget_bytes`, `included_count`, `omitted_count`, `included_tier_range`, `omission_boundary_tier`, count-only `omitted_by_reason` and `omitted_by_kind`, and policy/cap counts (`excluded_by_policy_count`, `truncated_files_count`) when present.
+- `--byte-budget` counts the serialized UTF-8 payload including explanations. Explanation metadata never includes excluded paths, omitted identifiers, or withheld decision details.
+
 ## Historical risk analysis
 
 Included in `0.2.0` and later. Run these commands in the target repository, replacing the checkout and file paths. Use the same `--db` for both commands if you use a custom database.

@@ -33,6 +33,26 @@ Semantic candidates need a cosine similarity of at least `0.792` and must be wit
 
 When neither ranking has a qualifying candidate, the CLI prints `No matching decisions.` and MCP returns an empty `decisions` list. Relevant records that require review still produce review metadata. The score thresholds are specific to the pinned local model and may suppress weak paraphrases. [Multilingual E5 score distribution](https://huggingface.co/intfloat/multilingual-e5-small#faq)
 
+## Explaining search ranking
+
+Pass `--explain` (optionally with `--json`) to inspect why each returned decision matched and ranked where it did:
+
+```sh
+agentmemory search --query "SQLITE_BUSY" --explain
+agentmemory search --query "SQLITE_BUSY" --explain --json
+agentmemory search --hybrid --query "SQLITE_BUSY" --explain --json
+```
+
+Default `search` output and MCP `memory_search` responses are unchanged when `--explain` is omitted. With `--explain --json`, each entry in `results` includes a deterministic `explain` breakdown from the existing ranking pass:
+
+- `fts5_rank` and `fts5_bm25` for FTS5 lexical matches (`--query` default and `--hybrid`).
+- `checkpoint_boost`, `checkpoint_score`, and `checkpoint_count` for recent session handoff references (active decisions only).
+- `semantic_rank` and `semantic_score` (cosine similarity) when `--semantic` or `--hybrid` is enabled.
+- `rrf` (`k`, `rank`, `score`, `lexical_rank`, `lexical_score`, `semantic_rank`, `semantic_score`) in `--hybrid` mode.
+- `review_gate`, `active_filters`, `evidence_review_count`, and `conflict_detected`, alongside count-only `summary.withheld_by_reason` at the top level.
+
+Explanation metadata never echoes the search query, raw evidence paths, conflicting peer IDs, or withheld decision text.
+
 ## MCP
 
 For MCP, install the optional dependencies in the local environment that launches `agentmemory-mcp`. The configured Git worktree still determines the project. Use the existing `memory_search` tool with this request.

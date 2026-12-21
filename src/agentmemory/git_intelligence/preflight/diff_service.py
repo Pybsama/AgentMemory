@@ -94,6 +94,7 @@ def analyze_diff(
     depth: int = 1,
     include_risk: bool = True,
     budget: int | None = None,
+    explain: bool = False,
 ) -> dict:
     """Inspect staged, working-tree, or base-ref changes against one validated snapshot."""
     if type(depth) is not int or depth not in (1, 2):
@@ -158,7 +159,7 @@ def analyze_diff(
             ),
             "items": [],
         }
-        return fit(payload, budget)
+        return fit(payload, budget, explain=explain)
 
     files = list(dict.fromkeys(entry["path"] for entry in entries))
     # For renames/deletions, also include previous path when it still fits within the 20-file preflight cap.
@@ -266,4 +267,4 @@ def analyze_diff(
     if not diff_coverage["complete"] or diff_coverage["manifest_analysis"] != "not_applicable":
         combined["diff_coverage"] = diff_coverage
     combined["items"] = diff_items + list(base_result["items"])
-    return fit(combined, budget)
+    return fit(combined, budget, explain=explain)

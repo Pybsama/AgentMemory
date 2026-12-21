@@ -79,6 +79,9 @@ def preflight(
     depth: Depth = 1,
     byte_budget: ByteBudget = None,
     as_json: Json = False,
+    explain: bool = typer.Option(
+        False, "--explain", help="Include item priority tiers and count-only budget omission metadata."
+    ),
     fail_on_violation: bool = typer.Option(
         False, "--fail-on-violation", help="Exit with code 3 when any Decision Guardrail reports a violation."
     ),
@@ -106,20 +109,25 @@ def preflight(
         # A budget can omit even the highest-ranked finding. Inspect the same
         # snapshot we print, deferring truncation only when the flag is set.
         budget = None if fail_on_violation else byte_budget
+        defer_explain = fail_on_violation and byte_budget is not None
         if diff_modes:
             report = analyze_diff(
                 memory, target=diff_modes[0], base_ref=base or "", depth=depth,
                 include_risk=include_risk, budget=budget,
+                explain=explain and not defer_explain,
             )
         else:
-            report = analyze(memory, "preflight", files=file, depth=depth, budget=budget)
+            report = analyze(
+                memory, "preflight", files=file, depth=depth, budget=budget,
+                explain=explain and not defer_explain,
+            )
         if fail_on_violation:
             violation = any(
                 item["kind"] == "guardrail" and item.get("outcome") == "violation"
                 for item in report["items"]
             )
             if byte_budget is not None:
-                return fit(report, byte_budget)
+                return fit(report, byte_budget, explain=explain)
         return report
 
     run(db, as_json, execute)
