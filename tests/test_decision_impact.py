@@ -758,3 +758,54 @@ def test_multi_decision_priority_workspace_dependents_and_rename_onto_deleted_pa
 
     bad_path, bad_commit, bad_budget = asyncio.run(check_mcp_errors())
     assert bad_path.is_error and bad_commit.is_error and bad_budget.is_error
+
+
+@pytest.mark.parametrize("linked, expected", [("a.py", 1), ("b.py", 0)])
+@pytest.mark.parametrize("vacate", ["delete", "rename"])
+def test_manual_links_when_renaming_onto_a_vacated_path(project, linked, expected, vacate):
+    root = project.directory
+    a, b = root / "a.py", root / "b.py"
+    a.write_text("FEATURE = 1\n", encoding="utf-8")
+    b.write_text("LEGACY = 2\n", encoding="utf-8")
+    commit(root, "feat: add two unrelated modules")
+    scan(project)
+    with closing(sqlite3.connect(project.database)) as db, db:
+        pid = find_git_project_id(db, project.scope)
+        decision = add_decision(
+            db,
+            project_id=pid,
+            title="Track feature A",
+            body="Only a.py is evidence",
+            evidence=capture_evidence(root, [Path("a.py")]),
+        )
+        error = save_error(db, pid, "Manual link", "Path only")
+    change(project, action="add", error_id=error, file=linked)
+
+    if vacate == "delete":
+        b.unlink()
+    else:
+        b.rename(root / "legacy.py")
+    commit(root, "refactor: retire the original b.py")
+    a.rename(b)
+    move = commit(root, "refactor: move a.py to b.py")
+    scan(project)
+    result = analyze(project, "decisions", decision_id=decision, include_impact=True)
+    impact = _impact_for(result, decision)
+    assert impact["coverage"] == "complete"
+    assert impact["observed"]["errors"] == expected
+    assert _by_kind(result, "decision_lineage")[0]["lineage"] == [
+        {"previous_path": "a.py", "path": "b.py", "commit": move}
+    ]
+
+    # A review linked to a specific commit after the rename still identifies A.
+    b.write_text("FEATURE = 3\n", encoding="utf-8")
+    fix = commit(root, "fix: update the moved feature")
+    scan(project)
+    finding = next(
+        row for row in report(project)["items"]
+        if row.get("path") == "b.py" and row.get("commit") == fix
+    )
+    reviewed = review(project, finding["id"], "error", "Feature bug", "After the move")
+    result = analyze(project, "decisions", decision_id=decision, include_impact=True)
+    assert _impact_for(result, decision)["observed"]["errors"] == expected + 1
+    assert reviewed["record"] in {row["error_id"] for row in _by_kind(result, "error")}

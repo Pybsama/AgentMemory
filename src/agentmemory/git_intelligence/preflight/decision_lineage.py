@@ -42,6 +42,39 @@ def post_decision_commits(idx: dict, decision_commit: str) -> tuple[bool, list[s
     return True, ordered, gaps
 
 
+def _ambiguous_destinations(idx: dict, renames: list[dict], current: str | None) -> set[str]:
+    """Find rename destinations vacated by another file in the saved history."""
+    destinations = {
+        hop["path"]: hop["commit"] for hop in renames
+        if hop["path"] in idx["manual_errors_by_path"]
+    }
+    if not destinations:
+        return set()
+
+    # Moving back to an earlier name can be part of this file's own history,
+    # including moves before the decision. A manual link has no commit to check.
+    saved = idx["lineage_by_head"].get(current, {}).get("lineage") or ()
+    own_moves = {(hop["commit"], hop["previous_path"]) for hop in [*saved, *renames]}
+    ambiguous: set[str] = set()
+    for oid, changes in idx["changes_by_commit"].items():
+        for row in changes:
+            if row["action"] == "D":
+                path = row["path"]
+            elif row["action"].startswith("R"):
+                path = row.get("previous")
+                if (oid, path) in own_moves:
+                    continue
+            else:
+                continue
+            if path not in destinations or path in ambiguous:
+                continue
+            # A sibling branch in the scan is not necessarily an ancestor.
+            arrival = destinations[path]
+            if oid == arrival or arrival in post_decision_commits(idx, oid)[1]:
+                ambiguous.add(path)
+    return ambiguous
+
+
 def trace_file(idx: dict, orig_path: str, post_commits: list[str], post_commit_set: set[str]) -> dict:
     """Step forward chronologically along exact rename lineage; stop at deletion or path reuse."""
     current: str | None = orig_path
@@ -193,6 +226,7 @@ def trace_file(idx: dict, orig_path: str, post_commits: list[str], post_commit_s
                 if current is not None and chain.get("stop") in ("ambiguous path", "missing or ambiguous history"):
                     gaps.append("Incomplete rename lineage")
 
+    lineage_paths -= _ambiguous_destinations(idx, rename_chain, current)
     return {
         "original_path": orig_path,
         "current_path": current,
