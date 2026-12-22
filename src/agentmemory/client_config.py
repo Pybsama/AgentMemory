@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import stat
 import tomllib
 from pathlib import Path
@@ -134,6 +135,128 @@ def _save_config(path: Path, original: bytes | None, updated: bytes) -> None:
         if _read_config(path) != original:
             raise SetupError("The client configuration changed during setup. Retry using the current file.")
         draft.replace(path)
+
+
+_CODEX_SERVER_HEADER = re.compile(
+    rf"^\s*\[\s*mcp_servers\s*\.\s*(?:{re.escape(SERVER_NAME)}|\"{re.escape(SERVER_NAME)}\"|'{re.escape(SERVER_NAME)}')\s*\]\s*(?:#.*)?$"
+)
+_TOML_HEADER = re.compile(r"^\s*\[")
+
+
+def _remove_toml_section(text: str, expected: dict) -> bytes:
+    lines = text.splitlines(keepends=True)
+    matches = [idx for idx, line in enumerate(lines) if _CODEX_SERVER_HEADER.match(line)]
+    if len(matches) != 1:
+        raise SetupError(
+            "Could not safely remove AgentMemory from .codex/config.toml because its entry is inline or ambiguous."
+        )
+    start = matches[0]
+    end = len(lines)
+    for idx in range(start + 1, len(lines)):
+        if _TOML_HEADER.match(lines[idx]):
+            end = idx
+            break
+    # Trim blank lines directly preceding or trailing the removed section without disturbing other comments.
+    trim_start = start
+    while trim_start > 0 and not lines[trim_start - 1].strip():
+        trim_start -= 1
+    trim_end = end
+    if trim_start == 0:
+        while trim_end < len(lines) and not lines[trim_end].strip():
+            trim_end += 1
+        updated = "".join(lines[trim_end:])
+    elif trim_end == len(lines):
+        updated = "".join(lines[:trim_start])
+        if updated and not updated.endswith("\n"):
+            updated += "\n"
+    else:
+        updated = "".join(lines[:trim_start]) + "\n" + "".join(lines[trim_end:])
+    try:
+        parsed = tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as error:
+        raise SetupError(
+            "Could not safely remove AgentMemory from .codex/config.toml without invalidating TOML."
+        ) from error
+    if parsed != expected:
+        raise SetupError(
+            "Could not safely remove AgentMemory from .codex/config.toml because its entry is inline or ambiguous."
+        )
+    return updated.encode("utf-8")
+
+
+def _remove_server_config(client: ClientName, original: bytes | None) -> bytes | None:
+    if original is None:
+        return None
+    text = original.decode("utf-8")
+    key = "mcp_servers" if client == "codex" else ("servers" if client == "vscode" else "mcpServers")
+    if client == "codex":
+        config = tomllib.loads(text)
+    else:
+        config = json.loads(text or "{}", object_pairs_hook=_unique_object)
+    if not isinstance(config, dict) or not isinstance(config.get(key, {}), dict):
+        raise SetupError("The client configuration does not contain an MCP server table.")
+    servers = config.get(key)
+    if not servers or SERVER_NAME not in servers:
+        return None
+    del servers[SERVER_NAME]
+    if client != "codex":
+        return (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if not servers:
+        del config[key]
+    return _remove_toml_section(text, config)
+
+
+def preview_client_removal(client: ClientName, worktree: Path) -> tuple[Path, bool]:
+    """Validate and preview removing AgentMemory's registration without writing files."""
+    relative = CONFIG_PATHS[client]
+    path = worktree / relative
+    try:
+        if path.is_symlink() or path.parent.resolve() != path.parent:
+            raise SetupError(f"The client configuration path is redirected. Check {relative} before removal.")
+        original = _read_config(path)
+        updated = _remove_server_config(client, original)
+        if updated is None:
+            return path, False
+        if _git_status(worktree, "ls-files", "--error-unmatch", "--", relative) == 0:
+            raise SetupError(f"{relative} is tracked by Git. Setup refuses to modify tracked files.")
+    except SetupError:
+        raise
+    except PermissionError as error:
+        raise SetupError(
+            f"Read access to the local {relative} registration was denied. "
+            "Check file permissions, then retry."
+        ) from error
+    except (OSError, RuntimeError, ValueError, ProjectResolutionError) as error:
+        raise SetupError(f"Could not safely inspect {relative}. Check its format and permissions.") from error
+    return path, True
+
+
+def remove_client(client: ClientName, worktree: Path) -> tuple[Path, bool]:
+    """Remove only AgentMemory's MCP registration while preserving sibling settings."""
+    relative = CONFIG_PATHS[client]
+    path = worktree / relative
+    try:
+        if path.is_symlink() or path.parent.resolve() != path.parent:
+            raise SetupError(f"The client configuration path is redirected. Check {relative} before removal.")
+        original = _read_config(path)
+        updated = _remove_server_config(client, original)
+        if updated is None:
+            return path, False
+        if _git_status(worktree, "ls-files", "--error-unmatch", "--", relative) == 0:
+            raise SetupError(f"{relative} is tracked by Git. Setup refuses to modify tracked files.")
+        _save_config(path, original, updated)
+        if _remove_server_config(client, _read_config(path)) is not None:
+            raise SetupError("The client configuration could not be verified after removal.")
+    except SetupError:
+        raise
+    except PermissionError as error:
+        raise SetupError(
+            f"Write access to the local {relative} registration was denied. "
+            "Check file permissions, then retry."
+        ) from error
+    except (OSError, RuntimeError, ValueError, ProjectResolutionError) as error:
+        raise SetupError(f"Could not safely update {relative}. Check its format and permissions.") from error
+    return path, True
 
 
 def preview_client_registration(

@@ -6,7 +6,14 @@ from pathlib import Path
 import typer
 
 from .._mcp.launch import server_args, uvx_executable, uvx_server_args
-from ..client_config import SetupError, preview_client_registration, register_client, worktree_root
+from ..client_config import (
+    SetupError,
+    preview_client_registration,
+    preview_client_removal,
+    register_client,
+    remove_client,
+    worktree_root,
+)
 from ..diagnostics import installation_checks
 from ..embedding_model import SemanticSearchError, download_model
 from ..project import default_database_path
@@ -37,10 +44,30 @@ def setup(
     semantic: bool = typer.Option(False, "--semantic", help="Prepare and verify the optional local model."),
     uvx: bool = typer.Option(False, "--uvx", help="Register MCP via uvx with isolated Python startup."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview the resolved registration without writing files."),
+    remove: bool = typer.Option(False, "--remove", help="Remove AgentMemory's MCP registration for this client."),
 ) -> None:
     """Set up a worktree's MCP registration and run local diagnostics."""
+    if remove and (semantic or uvx):
+        typer.echo("Cannot combine --remove with --semantic or --uvx.", err=True)
+        raise typer.Exit(code=2)
     try:
         root = worktree_root(worktree)
+        if remove:
+            if dry_run:
+                config, would_remove = preview_client_removal(client.value, root)
+                if would_remove:
+                    typer.echo(f"[DRY RUN] Would remove AgentMemory from {config}")
+                else:
+                    typer.echo(f"[DRY RUN] No AgentMemory registration found in {config}")
+                typer.echo("No configuration or Git exclude files were modified.")
+                return
+            config, removed = remove_client(client.value, root)
+            if removed:
+                typer.echo(f"Removed AgentMemory from {config}")
+            else:
+                typer.echo(f"No AgentMemory registration found in {config}")
+            return
+
         database = (db or default_database_path()).resolve()
         explicit_db = database if db is not None else None
         command, arguments = _resolve_launch(root, explicit_db, use_uvx=uvx)

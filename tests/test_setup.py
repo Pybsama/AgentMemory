@@ -289,3 +289,118 @@ def test_setup_dry_run_still_rejects_tracked_config(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "tracked by Git" in result.output
     assert config.read_bytes() == b"# Shared\n"
+
+
+@pytest.mark.parametrize("client", ["codex", "claude", "cursor", "vscode"])
+def test_setup_remove_round_trip_preserves_siblings_and_is_idempotent(tmp_path, monkeypatch, client):
+    root = init_worktree(tmp_path / f"remove-{client}")
+    relative = CONFIG_PATHS[client]
+    config = root / relative
+    config.parent.mkdir(exist_ok=True)
+    if client == "codex":
+        existing = '# keep\n[mcp_servers.other]\ncommand = "other"\nargs = ["--flag"]\n'
+    else:
+        existing = json.dumps({_json_key(client): {"other": {"command": "other"}}, "custom": True})
+    config.write_text(existing, encoding="utf-8")
+    database = tmp_path / "memory.sqlite3"
+    database.write_bytes(b"keep-db")
+    monkeypatch.setattr(setup_cli, "installation_checks", lambda *args, **kwargs: [])
+    runner = CliRunner()
+
+    reg = runner.invoke(app, ["setup", "--client", client, "--worktree", str(root), "--db", str(database)])
+    assert reg.exit_code == 0, reg.output
+    registered_bytes = config.read_bytes()
+    assert "agentmemory" in read_servers(config, client)
+
+    # Dry-run leaves disk byte-identical.
+    dry = runner.invoke(app, ["setup", "--client", client, "--worktree", str(root), "--remove", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert "[DRY RUN] Would remove AgentMemory" in dry.output
+    assert config.read_bytes() == registered_bytes
+
+    # Actual removal strips only agentmemory and preserves siblings/settings/DB.
+    rem = runner.invoke(app, ["setup", "--client", client, "--worktree", str(root), "--remove"])
+    assert rem.exit_code == 0, rem.output
+    assert "Removed AgentMemory" in rem.output
+    servers = read_servers(config, client)
+    assert "agentmemory" not in servers
+    assert servers["other"]["command"] == "other"
+    if client == "codex":
+        assert "# keep" in config.read_text(encoding="utf-8")
+    else:
+        assert json.loads(config.read_text(encoding="utf-8"))["custom"] is True
+    assert database.read_bytes() == b"keep-db"
+
+    # Repeat removal is idempotent and dry-run reports nothing found.
+    after_remove = config.read_bytes()
+    again = runner.invoke(app, ["setup", "--client", client, "--worktree", str(root), "--remove"])
+    assert again.exit_code == 0, again.output
+    assert "No AgentMemory registration found" in again.output
+    assert config.read_bytes() == after_remove
+
+    dry_absent = runner.invoke(app, ["setup", "--client", client, "--worktree", str(root), "--remove", "--dry-run"])
+    assert dry_absent.exit_code == 0, dry_absent.output
+    assert "[DRY RUN] No AgentMemory registration found" in dry_absent.output
+    assert config.read_bytes() == after_remove
+
+
+@pytest.mark.parametrize("client", ["codex", "claude", "cursor", "vscode"])
+def test_setup_remove_missing_config_is_idempotent_without_creating_files(tmp_path, client):
+    root = init_worktree(tmp_path / f"missing-{client}")
+    config = root / CONFIG_PATHS[client]
+    result = CliRunner().invoke(app, ["setup", "--client", client, "--worktree", str(root), "--remove"])
+    assert result.exit_code == 0, result.output
+    assert "No AgentMemory registration found" in result.output
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("flag", ["--semantic", "--uvx"])
+def test_setup_remove_rejects_incompatible_flags(tmp_path, flag):
+    root = init_worktree(tmp_path / f"conflict-{flag.lstrip('-')}")
+    result = CliRunner().invoke(app, ["setup", "--client", "codex", "--worktree", str(root), "--remove", flag])
+    assert result.exit_code == 2
+    assert "Cannot combine --remove" in result.output
+
+
+def test_setup_remove_refuses_tracked_config(tmp_path):
+    root = init_worktree(tmp_path / "tracked-remove")
+    config = root / CONFIG_PATHS["codex"]
+    config.parent.mkdir()
+    original = b'[mcp_servers.agentmemory]\ncommand = "x"\n'
+    config.write_bytes(original)
+    run_git(root, "add", "--", CONFIG_PATHS["codex"]).check_returncode()
+
+    result = CliRunner().invoke(app, ["setup", "--client", "codex", "--worktree", str(root), "--remove"])
+    assert result.exit_code == 1
+    assert "tracked by Git" in result.output
+    assert config.read_bytes() == original
+
+
+def test_setup_remove_refuses_symlink_config(tmp_path):
+    root = init_worktree(tmp_path / "symlink-remove")
+    target = tmp_path / "outside.json"
+    original = json.dumps({"mcpServers": {"agentmemory": {"command": "x"}}}).encode("utf-8")
+    target.write_bytes(original)
+    config = root / CONFIG_PATHS["claude"]
+    config.symlink_to(target)
+
+    result = CliRunner().invoke(app, ["setup", "--client", "claude", "--worktree", str(root), "--remove"])
+    assert result.exit_code == 1
+    assert "redirected" in result.output
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("client,payload", [
+    ("codex", b"[mcp_servers.agentmemory\ncommand = broken"),
+    ("claude", b"{not json"),
+    ("codex", b'mcp_servers = { agentmemory = { command = "x" } }\n'),
+])
+def test_setup_remove_refuses_malformed_or_inline_configs(tmp_path, client, payload):
+    root = init_worktree(tmp_path / f"bad-{client}-{len(payload)}")
+    config = root / CONFIG_PATHS[client]
+    config.parent.mkdir(exist_ok=True)
+    config.write_bytes(payload)
+
+    result = CliRunner().invoke(app, ["setup", "--client", client, "--worktree", str(root), "--remove"])
+    assert result.exit_code == 1
+    assert config.read_bytes() == payload
