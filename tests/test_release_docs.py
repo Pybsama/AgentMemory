@@ -132,7 +132,7 @@ def test_mcp_registry_launch_enforces_worktree_and_startup_isolation(tmp_path):
             return tools
 
     discovered = asyncio.run(probe_isolated_launch())
-    assert len(discovered) == 16
+    assert len(discovered) == 17
     assert not decoy_marker.exists()
     assert not db_path.exists()  # Read-only initialize + tools/list creates no database.
 
@@ -146,12 +146,14 @@ def test_mcp_tool_counts_and_release_boundaries_are_consistent(tmp_path, monkeyp
     server = build_server(ROOT, tmp_path / "unused.sqlite3", diagnostic=True)
     live_tools = {tool.name for tool in server._tool_manager.list_tools()}
     v020_tools = {"git_architecture", "git_diff_preflight"}
-    source_only = {"git_architecture_diff", "git_dependency_history"}
+    v031_tools = {"git_architecture_diff", "git_dependency_history"}
+    source_only = {"git_decisions"}
     assert live_tools == set(TOOLS) == EXPECTED_TOOLS
     assert v020_tools <= live_tools
+    assert v031_tools <= live_tools
     assert source_only <= live_tools
-    assert len(live_tools) == 16
-    assert len(live_tools) - len(source_only) == 14  # Published PyPI 0.2.0 tool count.
+    assert len(live_tools) == 17
+    assert len(live_tools) - len(source_only) == 16  # Published PyPI 0.3.1 tool count.
 
     stale_pattern = re.compile(r"\b(?:13|thirteen)\b[^.\n]{0,40}\btools?\b", re.IGNORECASE)
     for rel in (
@@ -175,12 +177,14 @@ def test_mcp_tool_counts_and_release_boundaries_are_consistent(tmp_path, monkeyp
             assert re.search(r"\b(?:14|fourteen)\b", text, re.IGNORECASE), rel
         else:
             assert re.search(r"\b(?:16|sixteen)\b", text, re.IGNORECASE), rel
-            for tool_name in source_only:
+            for tool_name in v031_tools:
                 assert tool_name in text, (rel, tool_name)
+    mcp_doc = (ROOT / "docs/MCP.md").read_text(encoding="utf-8")
+    assert "git_decisions" in mcp_doc and re.search(r"\b17\b", mcp_doc)
 
     pypi_readme = (ROOT / "docs/PYPI.md").read_text(encoding="utf-8")
     if pkg_version.startswith("0.2."):
-        for unreleased_tool in source_only:
+        for unreleased_tool in v031_tools:
             assert unreleased_tool not in pypi_readme, unreleased_tool
     else:
         assert f"agentmemory-local=={pkg_version}" in pypi_readme

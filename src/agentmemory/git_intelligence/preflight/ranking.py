@@ -8,12 +8,15 @@ from ..._mcp.context_budget import measurement
 
 _GUARDRAIL_PRIORITY = {"violation": -6, "review_required": -5, "unknown": -3, "info": -1}
 _RISK_PRIORITY = {"high": -4, "unknown": -3, "medium": -2, "low": -1}
+_IMPACT_PRIORITY = {"unknown": -3, "partial": -2, "complete": -1}
 _KIND_PRIORITY = {
     "decision": 1,
     "diff_dependency": 1,
     "error": 2,
     "revert": 3,
     "inverse": 3,
+    "cycle": 3,
+    "decision_lineage": 4,
     "diff_change": 4,
     "manifest": 4,
     "package_context": 4,
@@ -48,6 +51,10 @@ def _priority_detail(row):
         level = row["level"]
         tier = _RISK_PRIORITY[level]
         return tier, {"priority_tier": tier, "risk_level": level, "reason": f"risk:{level}"}
+    if kind == "decision_impact":
+        coverage = row.get("coverage", "unknown")
+        tier = _IMPACT_PRIORITY.get(coverage, -3)
+        return tier, {"priority_tier": tier, "coverage": coverage, "reason": f"decision_impact:{coverage}"}
     if row.get("status") == "needs_review":
         return 0, {"priority_tier": 0, "review_status": "needs_review", "reason": "needs_review"}
     tier = _KIND_PRIORITY.get(kind, 8)

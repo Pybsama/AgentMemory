@@ -63,7 +63,7 @@ def test_mcp_stdio_decisions_across_worktrees(tmp_path, capfd, monkeypatch):
             listing = await producer.list_tools()
             tools = {tool.name: tool for tool in listing.tools}
             assert set(tools) == {
-                "memory_store", "memory_get", "memory_search", "session_checkpoint", "session_resume", "error_store", "error_search", "git_overview", "git_findings", "git_explain", "git_preflight", "git_diff_preflight", "git_onboarding", "git_architecture", "git_architecture_diff", "git_dependency_history"
+                "memory_store", "memory_get", "memory_search", "session_checkpoint", "session_resume", "error_store", "error_search", "git_overview", "git_findings", "git_explain", "git_preflight", "git_diff_preflight", "git_onboarding", "git_architecture", "git_architecture_diff", "git_dependency_history", "git_decisions"
             }
             assert tools["memory_get"].annotations.read_only_hint is True
             assert tools["memory_search"].annotations.read_only_hint is False

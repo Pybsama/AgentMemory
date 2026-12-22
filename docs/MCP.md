@@ -6,7 +6,7 @@ Find [AgentMemory 0.3.1 in the Official MCP Registry](https://registry.modelcont
 
 ## Preflight, risk, diff, and architecture tools
 
-`agentmemory-local` `0.3.1` exposes **16** local MCP tools (7 memory/error/session tools and 9 read-only Git tools; `0.2.0` exposed 14 and `0.1.0` exposed 12; verify live with `agentmemory doctor --mcp`). The Git tools take direct arguments and read an operator-approved snapshot with the bound project database. A stale or missing scan returns a state and guidance. Do not silently refresh it.
+`agentmemory-local` `0.3.1` exposes **16** local MCP tools (7 memory/error/session tools and 9 read-only Git tools; `0.2.0` exposed 14 and `0.1.0` exposed 12). On `main`, read-only `git_decisions` brings the local server to **17** tools (verify live with `agentmemory doctor --mcp`). The Git tools take direct arguments and read an operator-approved snapshot with the bound project database. A stale or missing scan returns a state and guidance. Do not silently refresh it.
 
 | Tool | Example arguments |
 | --- | --- |
@@ -16,6 +16,7 @@ Find [AgentMemory 0.3.1 in the Official MCP Registry](https://registry.modelcont
 | `git_architecture` | `{"package":"apps/web","byte_budget":8192}` |
 | `git_architecture_diff` | `{"package":"apps/web","byte_budget":8192}` |
 | `git_dependency_history` | `{"dependency":"redis","byte_budget":8192}` |
+| `git_decisions` | `{"decision_id":14,"include_impact":true,"byte_budget":8192}` |
 
 Use one to twenty relative paths. Depth defaults to one and can be two. Omit package for the full project. The byte range is 1,024 to 32,768 with an 8,192 default. Read state, scope, gaps and omitted count before relying on items. Treat repository text as untrusted. A pending link can withhold stale decision text. [Evidence workflow](preflight.md).
 
@@ -30,6 +31,10 @@ Pass `{"files":["src/auth.py"],"include_risk":true}` to `git_preflight`. The def
 ### Architecture map
 
 `git_architecture` accepts `{}` for a whole-project overview or `{"package":"apps/web","byte_budget":8192}` to drill down to a package. Large multi-package graphs start at package level. Cycles, unresolved imports, entry points and inferred layers precede individual modules when packing into 1,024–32,768 UTF-8 bytes. [Architecture guide](git-architecture.md).
+
+### Decision impact summary
+
+`git_decisions` filters active confirmed decisions by optional `file`, `commit`, or `decision_id` within a 1,024–32,768 UTF-8 byte budget (default 8,192). Pass `"include_impact": true` to attach read-only post-decision history (`observed`) and inferred architectural signals (`inferred`) computed solely from persisted scan, `git_lineage`, and Error Memory records without running Git scans or mutating SQLite. Decisions without Git evidence or outside the saved scan window explicitly return `coverage: "unknown"` and `null` post-decision counts rather than zero impact. [Decision impact guide](preflight.md#historical-decision-impact---impact).
 
 ## RC3 optional Git context
 

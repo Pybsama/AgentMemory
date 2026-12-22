@@ -182,6 +182,12 @@ def decisions(
     file: str | None = None,
     commit: str | None = None,
     decision_id: int | None = None,
+    impact: bool = typer.Option(
+        False,
+        "--impact",
+        help="Include read-only post-decision historical impact summary from the saved scan.",
+    ),
+    byte_budget: ByteBudget = None,
     as_json: Json = False,
 ):
     """Filter active decision evidence by path, commit or ID."""
@@ -194,6 +200,8 @@ def decisions(
             files=[file] if file is not None else [],
             commit=commit,
             decision_id=decision_id,
+            budget=byte_budget,
+            include_impact=impact,
         ),
     )
 

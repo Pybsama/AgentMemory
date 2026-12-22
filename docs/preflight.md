@@ -123,12 +123,23 @@ Open **Git Intelligence → Decisions → Manage evidence**. Choose the link typ
 ```sh
 agentmemory git decisions --file services/catalog.py
 agentmemory git decisions --decision-id 14
+agentmemory git decisions --decision-id 14 --impact --json
+agentmemory git decisions --decision-id 14 --impact --byte-budget 2048 --json
 agentmemory git decisions --commit 87a788a
 agentmemory git evidence add --decision-id 14 --commit 87a788a
 agentmemory git evidence add --decision-id 14 --error-id 8
 agentmemory git evidence add --error-id 8 --file services/catalog.py
 agentmemory git evidence remove --decision-id 14 --error-id 8
 ```
+
+### Historical decision impact (`--impact`)
+
+Pass `--impact` to `agentmemory git decisions` (optionally with `--decision-id`, `--file`, `--commit`, `--byte-budget` 1,024–32,768 UTF-8 bytes, and `--json`), or call the read-only `git_decisions` MCP tool with `{"decision_id":14,"include_impact":true,"byte_budget":8192}`, to inspect what happened to a confirmed decision's linked files and modules after the decision commit using only already saved scan and memory records.
+
+- **Strict separation of evidence:** Each matched decision emits a compact `decision_impact` summary alongside its `decision` record and supporting citations. Post-decision observed history (`observed`: distinct commits, conventional `fix` commits, explicit `revert` commits, exact renames, deletions, non-binary line churn, and linked Error Memory entries) is kept strictly separate from inferred signals (`inferred`: exact-blob `possible_inversions`, current static module/package `dependents`, current `cycles`, and `new_cycles` compared against a compatible `git_previous_scan` baseline when present). Co-occurring history does not prove causality.
+- **Explicit unknown and partial coverage:** Decisions with no Git commit evidence, no linked files, or a decision commit outside the saved scan window report `coverage: "unknown"` with explicit `gaps` and `null` post-decision counts rather than zero impact. Shallow clones, quick or narrowed scans, merges in the post-decision window, truncated/excluded changes, or incomplete import/cycle baselines report `coverage: "partial"` with the corresponding gaps.
+- **Exact rename chains and path-reuse isolation:** Forward tracking follows exact `R100` renames verified against saved `git_lineage` and explicitly stops at file deletion or path reuse, so commits, errors, dependents, and cycles on a later unrelated file at the same path are excluded (`reused_excluded` / `path_reused`).
+- **Read-only guarantees:** Reading decision impact never runs Git commands for impact calculation, triggers implicit scans, or writes to SQLite. Stale decisions (`needs_review`) continue to withhold prior decision text.
 
 ![Decision evidence with the paths and revisions that need review](assets/rc4-decisions.png)
 
