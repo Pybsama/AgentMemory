@@ -16,7 +16,9 @@ from ..reader import MAX_FILE, MAX_TOTAL, Reader, ScanError, allowed, decode
 from ..source import (
     MAX_FACT_BYTES,
     javascript,
+    parse_javascript_config_keys,
     parse_javascript_dependencies,
+    parse_python_config_keys,
     parse_python_dependencies,
     python_manifest,
 )
@@ -46,6 +48,8 @@ MANIFEST_REASON_MESSAGES = {
     "dynamic_dependencies": "Manifest declares dynamic dependencies; static dependency diff is incomplete.",
     "unsupported_dependency_declaration": "Manifest uses an unsupported dependency declaration format.",
     "filtered_dependencies": "Manifest contains dependency declarations filtered by privacy or identifier bounds; dependency diff is incomplete.",
+    "filtered_config_keys": "Manifest contains configuration keys filtered by privacy or identifier bounds; config-key diff is incomplete.",
+    "truncated_config_keys": "Manifest exceeds configuration key bounds; config-key diff is incomplete.",
 }
 
 
@@ -258,6 +262,40 @@ def _parse_manifest_deps(
     return None, "unsupported_dependency_declaration"
 
 
+def _parse_manifest_config_keys(
+    path: str,
+    raw: bytes | None,
+    *,
+    missing_reason: str = "missing_blob",
+) -> tuple[set[str] | None, int, int, str | None]:
+    """Parse privacy-safe manifest config key names (never values)."""
+    if raw is None:
+        return None, 0, 0, missing_reason
+    if b"\0" in raw:
+        return None, 0, 0, "binary_manifest"
+    if len(raw) > MAX_FILE:
+        return None, 0, 0, "oversized_manifest"
+    text = decode(raw)
+    if raw and not text:
+        return None, 0, 0, "unsupported_encoding"
+    name = PurePosixPath(path).name
+    if name == "pyproject.toml":
+        try:
+            doc = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            return None, 0, 0, "invalid_toml"
+        keys, filtered, truncated = parse_python_config_keys(doc)
+        return set(keys), filtered, truncated, None
+    if name == "package.json":
+        try:
+            doc = json.loads(text)
+        except json.JSONDecodeError:
+            return None, 0, 0, "invalid_json"
+        keys, filtered, truncated = parse_javascript_config_keys(doc)
+        return set(keys), filtered, truncated, None
+    return None, 0, 0, "unsupported_dependency_declaration"
+
+
 def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
     """Read structured file & manifest-dependency deltas from a local Git diff."""
     if target not in ("staged", "working_tree", "base"):
@@ -315,6 +353,7 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
 
     normalized: list[dict] = []
     dep_deltas: list[dict] = []
+    config_key_deltas: list[dict] = []
     manifest_issues: list[dict] = []
     manifests_seen = 0
     manifests_analyzed = 0
@@ -396,28 +435,111 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
         # Parse old side.
         old_deps: dict[str, str] | None
         old_reason: str | None = None
+        old_cfg_keys: set[str] | None
+        old_cfg_filtered = 0
+        old_cfg_truncated = 0
         if not old_is_manifest or not entry["old"].strip("0"):
             old_deps = {}
+            old_cfg_keys = set()
         else:
             old_raw = blobs.get(entry["old"])
             old_missing = blob_reasons.get(entry["old"], "missing_blob")
             old_deps, old_reason = _parse_manifest_deps(previous, old_raw, missing_reason=old_missing)
+            old_cfg_keys, old_cfg_filtered, old_cfg_truncated, _ = _parse_manifest_config_keys(
+                previous, old_raw, missing_reason=old_missing
+            )
 
         # Parse new side.
         new_deps: dict[str, str] | None
         new_reason: str | None = None
+        new_cfg_keys: set[str] | None
+        new_cfg_filtered = 0
+        new_cfg_truncated = 0
         if entry["action"] == "D" or not new_is_manifest:
             new_deps = {}
+            new_cfg_keys = set()
         elif target == "working_tree":
             if working_bytes is None and working_error is None:
                 working_bytes, working_error = _read_working_file(root, path)
             new_deps, new_reason = _parse_manifest_deps(
                 path, working_bytes, missing_reason=working_error or "unreadable_working_file"
             )
+            new_cfg_keys, new_cfg_filtered, new_cfg_truncated, _ = _parse_manifest_config_keys(
+                path, working_bytes, missing_reason=working_error or "unreadable_working_file"
+            )
         else:
             new_raw = blobs.get(entry["new"]) if entry["new"].strip("0") else None
             new_missing = blob_reasons.get(entry["new"], "missing_blob")
             new_deps, new_reason = _parse_manifest_deps(path, new_raw, missing_reason=new_missing)
+            new_cfg_keys, new_cfg_filtered, new_cfg_truncated, _ = _parse_manifest_config_keys(
+                path, new_raw, missing_reason=new_missing
+            )
+
+        if old_cfg_filtered or new_cfg_filtered:
+            coverage_reasons.add("filtered_config_keys")
+            manifest_issues.append(
+                {
+                    "path": path if new_cfg_filtered else previous,
+                    "side": "new" if new_cfg_filtered else "old",
+                    "reason": "filtered_config_keys",
+                    "message": MANIFEST_REASON_MESSAGES["filtered_config_keys"],
+                }
+            )
+            gaps.add(
+                f"Manifest config-key analysis incomplete (filtered_config_keys): "
+                f"{path if new_cfg_filtered else previous}"
+            )
+        if old_cfg_truncated or new_cfg_truncated:
+            coverage_reasons.add("truncated_config_keys")
+            manifest_issues.append(
+                {
+                    "path": path if new_cfg_truncated else previous,
+                    "side": "new" if new_cfg_truncated else "old",
+                    "reason": "truncated_config_keys",
+                    "message": MANIFEST_REASON_MESSAGES["truncated_config_keys"],
+                }
+            )
+            gaps.add(
+                f"Manifest config-key analysis incomplete (truncated_config_keys): "
+                f"{path if new_cfg_truncated else previous}"
+            )
+
+        if old_cfg_keys is not None and new_cfg_keys is not None:
+            cfg_eco = manifest_ecosystem(path if new_is_manifest else previous)
+            if old_is_manifest and new_is_manifest and manifest_ecosystem(previous) != manifest_ecosystem(path):
+                if old_cfg_keys:
+                    config_key_deltas.append(
+                        {
+                            "path": previous,
+                            "ecosystem": manifest_ecosystem(previous),
+                            "added": [],
+                            "removed": sorted(old_cfg_keys),
+                        }
+                    )
+                if new_cfg_keys:
+                    config_key_deltas.append(
+                        {
+                            "path": path,
+                            "ecosystem": manifest_ecosystem(path),
+                            "added": sorted(new_cfg_keys),
+                            "removed": [],
+                        }
+                    )
+            else:
+                old_cfg_complete = not (old_cfg_filtered or old_cfg_truncated)
+                new_cfg_complete = not (new_cfg_filtered or new_cfg_truncated)
+                added_cfg = sorted(new_cfg_keys - old_cfg_keys) if old_cfg_complete else []
+                removed_cfg = sorted(old_cfg_keys - new_cfg_keys) if new_cfg_complete else []
+                if added_cfg or removed_cfg:
+                    cfg_delta = {
+                        "path": path if new_is_manifest else previous,
+                        "ecosystem": cfg_eco,
+                        "added": added_cfg,
+                        "removed": removed_cfg,
+                    }
+                    if previous != path and old_is_manifest and new_is_manifest:
+                        cfg_delta["previous_path"] = previous
+                    config_key_deltas.append(cfg_delta)
 
         if old_reason or new_reason:
             if old_reason:
@@ -512,6 +634,7 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
         "truncated_files": truncated_files,
         "entries": normalized,
         "dependency_deltas": dep_deltas,
+        "config_key_deltas": config_key_deltas,
         "diff_coverage": diff_coverage,
         "gaps": sorted(gaps),
     }

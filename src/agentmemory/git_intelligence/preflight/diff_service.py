@@ -115,6 +115,7 @@ def analyze_diff(
 
     entries = diff_info["entries"]
     dep_deltas = diff_info["dependency_deltas"]
+    config_key_deltas = diff_info.get("config_key_deltas", [])
     diff_coverage = diff_info["diff_coverage"]
     diff_summary = {
         "target": diff_info["target"],
@@ -186,7 +187,13 @@ def analyze_diff(
         _lineage_paths_for(
             memory,
             slot,
-            list(dict.fromkeys([e["path"] for e in entries] + [d["path"] for d in dep_deltas])),
+            list(
+                dict.fromkeys(
+                    [e["path"] for e in entries]
+                    + [d["path"] for d in dep_deltas]
+                    + [d["path"] for d in config_key_deltas]
+                )
+            ),
             expected_signature=expected_signature,
         )
         if saved_rows and expected_signature
@@ -200,6 +207,7 @@ def analyze_diff(
             decisions,
             errors,
             lineage_by_path=lineage_paths,
+            config_key_deltas=config_key_deltas,
         )
         if saved_rows
         else []

@@ -57,13 +57,15 @@ def detect_reintroduced(
     errors: list[dict],
     *,
     lineage_by_path: dict[str, set[str]] | None = None,
+    config_key_deltas: list[dict] | None = None,
 ) -> list[dict]:
     """Return deterministic, evidence-backed reintroduction warnings for an incoming diff."""
     warnings: list[dict] = []
     lineage_map = lineage_by_path or {}
 
-    # Index historical removed dependencies by (ecosystem, normalized_name), preserving topo-order (latest first).
+    # Index historical removed dependencies & config keys by (ecosystem, key), preserving topo-order (latest first).
     removed_deps: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    removed_config_keys: dict[tuple[str, str], list[dict]] = defaultdict(list)
     reverted_blobs: dict[str, list[dict]] = defaultdict(list)
     deleted_paths: dict[str, dict] = {}
     change_old_by_commit_path: dict[tuple[str, str], str] = {}
@@ -85,6 +87,14 @@ def detect_reintroduced(
                 if ecosystem and dep_raw:
                     norm = normalize_dependency(ecosystem, dep_raw)
                     removed_deps[(ecosystem, norm)].append(row)
+        elif kind == "config_key":
+            title = str(row.get("title") or "")
+            if row.get("action") == "removed" or title.startswith("Removed "):
+                manifest_path = str(row.get("path") or "")
+                ecosystem = str(row.get("ecosystem") or manifest_ecosystem(manifest_path))
+                cfg_key = str(row.get("config_key") or title.removeprefix("Removed ")).strip()
+                if ecosystem and cfg_key:
+                    removed_config_keys[(ecosystem, cfg_key)].append(row)
         elif kind == "revert":
             old_oid = str(row.get("old") or "")
             if old_oid.strip("0") and old_oid not in EMPTY_BLOBS:
@@ -280,6 +290,73 @@ def detect_reintroduced(
                 "reason": f"File path '{path}' was previously deleted in {commit[:10] or 'history'}.",
                 "limitation": LIMITATION,
             }
+            if dec_ids:
+                item["decision_ids"] = dec_ids
+            if err_ids:
+                item["error_ids"] = err_ids
+            warnings.append(item)
+
+    # Signal 4: Same-manifest & verified rename-lineage config-key reintroduction (key names only, never values).
+    seen_cfg: set[tuple[str, str, str]] = set()
+    for delta in config_key_deltas or ():
+        path = delta["path"]
+        ecosystem = delta.get("ecosystem") or manifest_ecosystem(path)
+        if not ecosystem:
+            continue
+        known_paths = {path}
+        if delta.get("previous_path"):
+            known_paths.add(delta["previous_path"])
+        known_paths.update(lineage_map.get(path, set()))
+
+        for cfg_key in delta.get("added", []):
+            key = (path, ecosystem, cfg_key)
+            if key in seen_cfg:
+                continue
+            candidates = removed_config_keys.get((ecosystem, cfg_key))
+            if not candidates:
+                continue
+
+            same_match = next((c for c in candidates if c.get("path") == path), None)
+            rename_match = (
+                None if same_match is not None else next((c for c in candidates if c.get("path") in known_paths), None)
+            )
+            if same_match is not None:
+                prior = same_match
+                match_scope = "same_manifest"
+            elif rename_match is not None:
+                prior = rename_match
+                match_scope = "renamed_manifest"
+            else:
+                # Cross-manifest separation: never emit a confirmed warning from an unrelated manifest.
+                continue
+
+            seen_cfg.add(key)
+            commit = prior.get("commit", "")
+            hist_manifest = str(prior.get("path") or "")
+            link_paths = {path} | ({hist_manifest} if hist_manifest else set())
+            dec_ids, err_ids = _linked_ids(link_paths, commit, decisions, errors)
+            if match_scope == "same_manifest":
+                reason = f"Configuration key '{cfg_key}' was previously removed in {commit[:10] or 'history'}."
+            else:
+                reason = (
+                    f"Configuration key '{cfg_key}' was previously removed from renamed manifest "
+                    f"'{hist_manifest}' in {commit[:10] or 'history'}."
+                )
+            item = {
+                "kind": "reintroduced_change",
+                "signal": "config_key",
+                "ecosystem": ecosystem,
+                "match_scope": match_scope,
+                "basis": "observed",
+                "confidence": "observed",
+                "path": path,
+                "config_key": cfg_key,
+                "historical_commit": commit,
+                "reason": reason,
+                "limitation": LIMITATION,
+            }
+            if hist_manifest and hist_manifest != path:
+                item["historical_manifest"] = hist_manifest
             if dec_ids:
                 item["decision_ids"] = dec_ids
             if err_ids:

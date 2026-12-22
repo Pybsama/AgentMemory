@@ -46,9 +46,16 @@ MAX_PYTHON_MODULE_PARTS = 32
 MAX_PACKAGE_NAME_CHARS = 128
 MAX_PACKAGE_SEGMENT_CHARS = 32
 MAX_PACKAGE_SEGMENTS = 16
+MAX_CONFIG_KEYS = 200
+MAX_CONFIG_KEY_DEPTH = 4
+MAX_CONFIG_SEGMENT_CHARS = 64
 _UNBROKEN_TOKEN_RE = re.compile(r"[A-Za-z0-9]{32,}")
 _NPM_NAME_RE = re.compile(r"^(?:@[a-z0-9._-]+/)?[a-z0-9._-]+$")
 _PYTHON_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$")
+_CONFIG_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+_EXCLUDED_PY_PROJECT_KEYS = frozenset({"dependencies", "optional-dependencies"})
+_JS_DICT_CONFIG_SECTIONS = ("scripts", "engines")
+_JS_SCALAR_CONFIG_KEYS = ("exports", "type", "sideEffects")
 _FACT_METADATA_RESERVE = 360
 
 
@@ -414,6 +421,168 @@ def derive_javascript_dependency_groups(details):
     return {section: sorted(names_set) for section, names_set in buckets.items() if names_set}
 
 
+def _valid_config_segment(segment):
+    """Validate one structural config key segment without persisting values or secrets."""
+    if (
+        not isinstance(segment, str)
+        or not 0 < len(segment) <= MAX_CONFIG_SEGMENT_CHARS
+        or not _CONFIG_SEGMENT_RE.fullmatch(segment)
+        or ".." in segment
+        or "://" in segment
+        or _UNBROKEN_TOKEN_RE.search(segment)
+    ):
+        return False
+    try:
+        reject_secrets(segment)
+    except SecretDetectedError:
+        return False
+    return bool(safe(segment, MAX_CONFIG_SEGMENT_CHARS))
+
+
+def _format_config_segment(segment):
+    """Preserve segment boundaries when a literal config key segment contains a dot."""
+    return f'"{segment}"' if "." in segment else segment
+
+
+def _collect_config_keys(prefix, obj, out, *, depth, max_depth):
+    """Collect bounded dotted config key names (never values) from a mapping."""
+    filtered = 0
+    if not isinstance(obj, dict):
+        return filtered
+    for raw_key, value in obj.items():
+        if not _valid_config_segment(raw_key):
+            filtered += 1
+            continue
+        seg = _format_config_segment(raw_key)
+        path = f"{prefix}.{seg}" if prefix else seg
+        if isinstance(value, dict) and depth < max_depth:
+            if not value:
+                out.add(path)
+            else:
+                filtered += _collect_config_keys(path, value, out, depth=depth + 1, max_depth=max_depth)
+        else:
+            out.add(path)
+    return filtered
+
+
+def _bound_config_keys(keys, filtered):
+    ordered = sorted(keys)
+    truncated = max(0, len(ordered) - MAX_CONFIG_KEYS)
+    return ordered[:MAX_CONFIG_KEYS], filtered, truncated
+
+
+def parse_python_config_keys(doc):
+    """Extract privacy-safe structural config key names from pyproject.toml.
+
+    Tracks non-dependency [project.*] keys and [tool.*] keys up to bounded depth.
+    Never returns raw values, URLs, tokens, or scripts.
+    """
+    if not isinstance(doc, dict):
+        return [], 0, 0
+    keys = set()
+    filtered = 0
+    project = doc.get("project")
+    if isinstance(project, dict):
+        for raw_key, value in project.items():
+            if raw_key in _EXCLUDED_PY_PROJECT_KEYS:
+                continue
+            if not _valid_config_segment(raw_key):
+                filtered += 1
+                continue
+            key_path = f"project.{_format_config_segment(raw_key)}"
+            if isinstance(value, dict):
+                if not value:
+                    keys.add(key_path)
+                else:
+                    filtered += _collect_config_keys(
+                        key_path, value, keys, depth=3, max_depth=MAX_CONFIG_KEY_DEPTH
+                    )
+            else:
+                keys.add(key_path)
+    tool = doc.get("tool")
+    if isinstance(tool, dict):
+        filtered += _collect_config_keys("tool", tool, keys, depth=2, max_depth=MAX_CONFIG_KEY_DEPTH)
+    return _bound_config_keys(keys, filtered)
+
+
+def parse_javascript_config_keys(doc):
+    """Extract privacy-safe structural config key names from package.json.
+
+    Tracks scripts.<name>, engines.<name>, exports, type, and sideEffects.
+    Strictly excludes dependency sections and never returns raw values or scripts.
+    """
+    if not isinstance(doc, dict):
+        return [], 0, 0
+    keys = set()
+    filtered = 0
+    for section in _JS_DICT_CONFIG_SECTIONS:
+        if section not in doc:
+            continue
+        block = doc.get(section)
+        if not isinstance(block, dict):
+            filtered += 1
+            continue
+        for raw_key in block:
+            if not _valid_config_segment(raw_key):
+                filtered += 1
+                continue
+            keys.add(f"{section}.{_format_config_segment(raw_key)}")
+    for key in _JS_SCALAR_CONFIG_KEYS:
+        if key in doc:
+            keys.add(key)
+    return _bound_config_keys(keys, filtered)
+
+
+def _attach_config_keys(result, config_keys, filtered, truncated):
+    """Attach bounded config_keys without evicting existing manifest fields."""
+    base_size = len(json.dumps(result))
+    probe = dict(
+        result,
+        config_keys=[],
+        **({"filtered_config_keys": filtered} if filtered else {}),
+        **({"truncated_config_keys": truncated} if truncated else {}),
+    )
+    remaining = MAX_FACT_BYTES - len(json.dumps(probe)) - _FACT_METADATA_RESERVE
+    kept = []
+    if remaining >= 0:
+        for index, key in enumerate(config_keys):
+            cost = len(json.dumps(key)) + (2 if kept else 0)
+            if cost > remaining:
+                truncated += len(config_keys) - index
+                break
+            kept.append(key)
+            remaining -= cost
+    else:
+        # Preserve existing manifest fields when they already fill MAX_FACT_BYTES.
+        truncated += len(config_keys)
+    candidate = dict(result, config_keys=kept)
+    if filtered:
+        candidate["filtered_config_keys"] = filtered
+    if truncated:
+        candidate["truncated_config_keys"] = truncated
+    if filtered or truncated:
+        notes = []
+        if filtered:
+            notes.append(f"filtered {filtered} config key(s)")
+        if truncated:
+            notes.append(f"omitted {truncated} config key(s) due to bounds")
+        msg = "Incomplete manifest config keys: " + " and ".join(notes) + "."
+        existing = result.get("limitation")
+        candidate["limitation"] = f"{existing} {msg}" if existing else msg
+    if len(json.dumps(candidate)) <= MAX_FACT_BYTES:
+        result.update(candidate)
+    else:
+        minimal = dict(result, config_keys=kept)
+        if filtered:
+            minimal["filtered_config_keys"] = filtered
+        if truncated:
+            minimal["truncated_config_keys"] = truncated
+        if len(json.dumps(minimal)) <= MAX_FACT_BYTES:
+            result.update(minimal)
+        elif base_size <= MAX_FACT_BYTES:
+            return
+
+
 def _add_script_commands(result, scripts):
     """Keep aliases within the remaining fact budget without evicting dependencies."""
     if not scripts:
@@ -471,6 +640,8 @@ def python_manifest(text):
         result["filtered_dependencies"] = filtered
         result["limitation"] = f"Filtered {filtered} dependency declaration(s) that failed privacy or identifier bounds."
     _add_script_commands(result, scripts)
+    cfg_keys, cfg_filtered, cfg_truncated = parse_python_config_keys(doc)
+    _attach_config_keys(result, cfg_keys, cfg_filtered, cfg_truncated)
     return result
 
 
@@ -497,6 +668,8 @@ def javascript(text):
     if filtered:
         result["filtered_dependencies"] = filtered
         result["limitation"] = f"Filtered {filtered} dependency declaration(s) that failed privacy or identifier bounds."
+    cfg_keys, cfg_filtered, cfg_truncated = parse_javascript_config_keys(doc)
+    _attach_config_keys(result, cfg_keys, cfg_filtered, cfg_truncated)
     return result
 
 
@@ -583,7 +756,7 @@ def code_map(tree, facts, emit, manifests):
         elif file.suffix == ".py":
             role = "module"
         fact = facts.get((path, blob), {})
-        data = {k: v for k, v in fact.items() if k not in {"_workspace", "dependency_details"}}
+        data = {k: v for k, v in fact.items() if k not in {"_workspace", "dependency_details", "config_keys"}}
         if file.name == "package.json" and "dependency_groups" not in data:
             derived_groups = derive_javascript_dependency_groups(fact.get("dependency_details"))
             if derived_groups:

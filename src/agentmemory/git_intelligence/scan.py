@@ -168,6 +168,8 @@ def source_facts(reader, db, project, tree, records, token):
             has_truncated = bool(fact.get("truncated_imports") or fact.get("truncated_relative_imports"))
             has_rejected = bool(fact.get("rejected_imports") or fact.get("rejected_relative_imports"))
             has_filtered_deps = bool(fact.get("filtered_dependencies"))
+            has_filtered_cfg = bool(fact.get("filtered_config_keys"))
+            has_truncated_cfg = bool(fact.get("truncated_config_keys"))
             if has_truncated and has_rejected:
                 reason = "import_limit_and_rejected"
             elif has_truncated:
@@ -176,6 +178,10 @@ def source_facts(reader, db, project, tree, records, token):
                 reason = "rejected_import"
             elif has_filtered_deps:
                 reason = "filtered_dependencies"
+            elif has_filtered_cfg:
+                reason = "filtered_config_keys"
+            elif has_truncated_cfg:
+                reason = "truncated_config_keys"
             else:
                 reason = "other"
             partial_breakdown[reason] = partial_breakdown.get(reason, 0) + 1
@@ -239,6 +245,16 @@ def scan(memory, *, cancel=None, **kwargs):
             for k, v in facts.items()
             if "dependency_details" in v and not v.get("filtered_dependencies")
         }
+        manifest_config_keys = {
+            k: set(v["config_keys"])
+            for k, v in facts.items()
+            if "config_keys" in v
+        }
+        manifest_config_complete = {
+            k: not bool(v.get("truncated_config_keys") or v.get("filtered_config_keys"))
+            for k, v in facts.items()
+            if "config_keys" in v
+        }
         rows = {}
 
         def emit(kind, path, title, commit=None, basis="observed", **data):
@@ -246,7 +262,7 @@ def scan(memory, *, cancel=None, **kwargs):
             if len(rows) >= 25000:
                 reader.gaps.add("Finding limit")
                 return
-            if commit and path in tree and kind in ("dependency", "revert", "fix"):
+            if commit and path in tree and kind in ("dependency", "config_key", "revert", "fix"):
                 data["head_sha256"] = facts[path, tree[path]].get("sha256")
             stable = {k: v for k, v in data.items() if k not in ("head_sha256", "in_head_manifest")}
             key = cache.digest(cache.VERSION, project, kind, path, title, commit, stable)[:24]
@@ -264,7 +280,17 @@ def scan(memory, *, cancel=None, **kwargs):
 
         code_map(tree, facts, emit, manifests)
         emit_graph(tree, facts, emit)
-        excluded = timeline(records, manifests, tree, emit, reader.gaps, shallow, manifest_details=manifest_details)
+        excluded = timeline(
+            records,
+            manifests,
+            tree,
+            emit,
+            reader.gaps,
+            shallow,
+            manifest_details=manifest_details,
+            manifest_config_keys=manifest_config_keys,
+            manifest_config_complete=manifest_config_complete,
+        )
         if shallow:
             reader.gaps.add("Shallow history")
         roots = {r["package"] for r in rows.values() if r["kind"] == "package"}
