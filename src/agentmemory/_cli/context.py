@@ -75,14 +75,22 @@ def _review(checkout: GitCheckout | None, evidence: DecisionEvidence) -> list[st
         return ["Current Git history could not be verified."]
 
 
+def decision_review_details(
+    checkout: GitCheckout | None, evidence: DecisionEvidence | None, peers: ConflictPeers,
+) -> tuple[list[str], int, bool]:
+    reasons = _review(checkout, evidence) if evidence is not None else []
+    if reasons:
+        return reasons, len(reasons), False
+    conflict = conflict_reason(peers, lambda item: _review(checkout, item))
+    if conflict:
+        return [conflict], 0, True
+    return [], 0, False
+
+
 def decision_review(
     checkout: GitCheckout | None, evidence: DecisionEvidence | None, peers: ConflictPeers,
 ) -> list[str]:
-    reasons = _review(checkout, evidence) if evidence is not None else []
-    if reasons:
-        return reasons
-    conflict = conflict_reason(peers, lambda item: _review(checkout, item))
-    return [conflict] if conflict else []
+    return decision_review_details(checkout, evidence, peers)[0]
 
 
 def _show_provenance(evidence: DecisionEvidence) -> None:

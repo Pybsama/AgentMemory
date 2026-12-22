@@ -39,6 +39,7 @@ def analyze(
     budget=None,
     snapshot=None,
     include_guardrails=True,
+    explain=False,
 ):
     files = [] if files is None else files
     validate(files, depth, package)
@@ -66,7 +67,7 @@ def analyze(
     if data["state"] not in ("current", "partial"):
         if risk:
             result["items"] = [unavailable(path, "Refresh the saved scan.") for path in sorted(paths)]
-        return fit(result, budget)
+        return fit(result, budget, explain=explain)
     checkout, slot, _ = context(memory)
     if not checkout or checkout.commit != data["head"]:
         raise ScanError("Checkout changed. Refresh first.")
@@ -172,4 +173,4 @@ def analyze(
             annotate(items)
     if context(memory)[:2] != (checkout, slot):
         raise ScanError("Checkout changed. Retry.")
-    return fit(result, budget)
+    return fit(result, budget, explain=explain)

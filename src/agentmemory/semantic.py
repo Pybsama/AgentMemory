@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .database.embeddings import CachedEmbedding, read_embeddings, save_embeddings
 from .embedding_model import MODEL_REVISION, _load_encoder, model_directory
-from .priority import priorities, prioritize
+from .priority import priorities, prioritize, priority_boost, priority_signals
 from .storage import (
     SearchDocument,
     SearchMatch,
@@ -30,9 +30,17 @@ _IDENTIFIER = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)+", re.IGNORECASE | re.ASCII)
 EMBEDDING_MODEL_KEY = f"multilingual-e5-small:{MODEL_REVISION}:v1:{MAX_DOCUMENT_CHARACTERS}"
 
 
+def uses_identifier_anchor(query: str) -> bool:
+    return _IDENTIFIER.fullmatch(query.strip()) is not None
+
+
 def _rank_semantic(
     documents: list[SearchDocument], query: str, limit: int, cached: dict[int, CachedEmbedding],
-) -> tuple[list[SearchDocument], list[tuple[int, str, str, CachedEmbedding]]]:
+) -> tuple[
+    list[SearchDocument],
+    list[tuple[int, str, str, CachedEmbedding]],
+    dict[int, tuple[int, float]],
+]:
     encoder = _load_encoder(model_directory())
     query_vector = tuple(map(float, encoder.encode([f"query: {query}"])[0]))
     vector_format = struct.Struct(f"<{len(query_vector)}f")
@@ -74,20 +82,28 @@ def _rank_semantic(
 
     ranked = heapq.nlargest(limit, scored_documents(), key=lambda item: (item[0], -item[1][0]))
     if not ranked:
-        return [], fresh
+        return [], fresh, {}
     minimum = max(MIN_SEMANTIC_SIMILARITY, ranked[0][0] - SEMANTIC_TOP_SCORE_MARGIN)
-    return [document for score, document in ranked if score >= minimum], fresh
+    kept = [(score, document) for score, document in ranked if score >= minimum]
+    semantic_scores = {
+        document[0]: (rank, score)
+        for rank, (score, document) in enumerate(kept, start=1)
+    }
+    return [document for _, document in kept], fresh, semantic_scores
 
 
 def _matches_identifier(pattern: re.Pattern[str], title: str, body: str) -> bool:
     return pattern.search(title) is not None or pattern.search(body) is not None
 
 
-def _fuse_rankings(lexical: list[SearchDocument], semantic: list[SearchDocument]) -> list[SearchDocument]:
+def _fuse_rankings(
+    lexical: list[SearchDocument], semantic: list[SearchDocument],
+) -> tuple[list[SearchDocument], dict[int, dict[str, int | float | None]]]:
     """Fuse the ranks with equal weights and keep one result per decision ID."""
     documents = {}
     scores: dict[int, float] = {}
     lexical_ranks = {document[0]: rank for rank, document in enumerate(lexical, start=1)}
+    semantic_ranks = {document[0]: rank for rank, document in enumerate(semantic, start=1)}
     for ranking in (lexical, semantic):
         for rank, document in enumerate(ranking, start=1):
             decision_id = document[0]
@@ -97,12 +113,28 @@ def _fuse_rankings(lexical: list[SearchDocument], semantic: list[SearchDocument]
     ordered_ids = sorted(
         scores, key=lambda decision_id: (-scores[decision_id], lexical_ranks.get(decision_id, math.inf), decision_id)
     )
-    return [documents[decision_id] for decision_id in ordered_ids]
+    rrf_details: dict[int, dict[str, int | float | None]] = {}
+    for fused_rank, decision_id in enumerate(ordered_ids, start=1):
+        lex_rank = lexical_ranks.get(decision_id)
+        sem_rank = semantic_ranks.get(decision_id)
+        lex_score = round(1 / (RRF_RANK_CONSTANT + lex_rank), 6) if lex_rank is not None else 0.0
+        sem_score = round(1 / (RRF_RANK_CONSTANT + sem_rank), 6) if sem_rank is not None else 0.0
+        rrf_details[decision_id] = {
+            "k": RRF_RANK_CONSTANT,
+            "rank": fused_rank,
+            "score": round(scores[decision_id], 6),
+            "lexical_rank": lex_rank,
+            "lexical_score": lex_score,
+            "semantic_rank": sem_rank,
+            "semantic_score": sem_score,
+        }
+    return [documents[decision_id] for decision_id in ordered_ids], rrf_details
 
 
 def semantic_search(
     database: Path, project_id: str, query: str, limit: int, *,
     archived: bool = False, hybrid: bool = False,
+    explanations: dict[int, dict[str, object]] | None = None,
 ) -> list[SearchMatch]:
     query = query.strip()
     if not query or len(query) > 512:
@@ -112,6 +144,7 @@ def semantic_search(
 
     candidate_limit = min(100, max(20, 4 * limit)) if hybrid else limit + 3
     lexical: list[SearchDocument] = []
+    lexical_signals: dict[int, dict[str, object]] = {}
     identifier = None
     if _IDENTIFIER.fullmatch(query):
         identifier = re.compile(rf"(?<!\w){re.escape(query)}(?!\w)", re.IGNORECASE)
@@ -132,23 +165,55 @@ def semantic_search(
                 for row in search_decisions(
                     connection, project_id=project_id, query=query, limit=candidate_limit,
                     archived=archived, strict_query=False,
+                    explanations=lexical_signals if explanations is not None else None,
                 )
                 if identifier is None or _matches_identifier(identifier, str(row["title"]), str(row["body"]))
             ]
 
-    ranked, fresh = _rank_semantic(documents, query, candidate_limit, cached)
+    ranked, fresh, semantic_scores = _rank_semantic(documents, query, candidate_limit, cached)
     save_embeddings(database, project_id, EMBEDDING_MODEL_KEY, fresh)
+    rrf_details: dict[int, dict[str, int | float | None]] = {}
     if hybrid:
-        ranked = _fuse_rankings(lexical, ranked)
+        ranked, rrf_details = _fuse_rankings(lexical, ranked)
     matches = []
     with closing(sqlite3.connect(db_uri, uri=True)) as connection:
         connection.execute("BEGIN")
+        scores = None
+        counts = None
         if not archived:
-            ranked = prioritize(ranked, priorities(connection, project_id), lambda row: row[0])
+            if explanations is not None:
+                scores, counts = priority_signals(connection, project_id)
+            else:
+                scores = priorities(connection, project_id)
+            ranked = prioritize(ranked, scores, lambda row: row[0])
         for decision_id, title, body in ranked:
             current = get_decision(connection, project_id, decision_id, archived=archived)
             if current is not None and (current["title"], current["body"]) == (title, body):
                 matches.append(decision_search_match(connection, project_id, current, archived=archived))
+                if explanations is not None:
+                    score = scores[decision_id] if scores is not None else 0
+                    count = counts[decision_id] if counts is not None else 0
+                    sem_entry = semantic_scores.get(decision_id)
+                    info: dict[str, object] = {"rank": len(matches)}
+                    if hybrid:
+                        rrf = rrf_details[decision_id]
+                        lex_entry = lexical_signals.get(decision_id) if rrf["lexical_rank"] is not None else None
+                        info["fts5_rank"] = rrf["lexical_rank"]
+                        info["fts5_bm25"] = lex_entry["fts5_bm25"] if lex_entry is not None else None
+                        info["semantic_rank"] = rrf["semantic_rank"]
+                        info["semantic_score"] = (
+                            round(float(sem_entry[1]), 6) + 0.0 if sem_entry is not None else None
+                        )
+                        info["rrf"] = rrf
+                    else:
+                        info["semantic_rank"] = sem_entry[0] if sem_entry is not None else None
+                        info["semantic_score"] = (
+                            round(float(sem_entry[1]), 6) + 0.0 if sem_entry is not None else None
+                        )
+                    info["checkpoint_boost"] = round(priority_boost(score), 4) + 0.0
+                    info["checkpoint_score"] = score
+                    info["checkpoint_count"] = count
+                    explanations[decision_id] = info
                 if len(matches) == limit:
                     break
     return matches

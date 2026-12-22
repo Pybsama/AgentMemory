@@ -15,7 +15,7 @@ from .conflicts import (
 from .database.decision_duplicates import find_exact_active_decision
 from .database.store import createDecision, initialize_storage
 from .evidence import DecisionEvidence
-from .priority import priorities, prioritize
+from .priority import priorities, prioritize, priority_boost, priority_signals
 from .retention import touch_decision
 from .secret_filter import reject_credential_path, reject_secrets
 
@@ -401,6 +401,7 @@ def search_decisions(
     limit: int = 10,
     archived: bool = False,
     strict_query: bool = True,
+    explanations: dict[int, dict[str, object]] | None = None,
 ) -> list[dict[str, int | str]]:
     """Find active or archived decisions that contain all the supplied words."""
     if len(query) > 512:
@@ -419,7 +420,7 @@ def search_decisions(
     match_query = " AND ".join(f'"{term}"' for term in terms[:32])
     rows = connection.execute(
         """
-        SELECT d.id, d.project_id, d.title, d.body
+        SELECT d.id, d.project_id, d.title, d.body, bm25(decision_search)
         FROM decision_search
         JOIN decisions AS d ON d.id = decision_search.rowid
         WHERE decision_search MATCH ?
@@ -435,11 +436,41 @@ def search_decisions(
         (match_query, project_id, archived, limit + 3 if strict_query and not archived else limit),
     ).fetchall()
 
+    fts_ranks = (
+        {decision_id: rank for rank, (decision_id, _, _, _, _) in enumerate(rows, start=1)}
+        if explanations is not None
+        else {}
+    )
+    scores = None
+    counts = None
     if strict_query and not archived and rows:
-        rows = prioritize(rows, priorities(connection, project_id), lambda row: row[0])[:limit]
+        if explanations is not None:
+            scores, counts = priority_signals(connection, project_id)
+        else:
+            scores = priorities(connection, project_id)
+        rows = prioritize(rows, scores, lambda row: row[0])[:limit]
+    if explanations is not None:
+        for final_rank, (decision_id, _, _, _, bm25_score) in enumerate(rows, start=1):
+            bm25_value = round(float(bm25_score), 6) + 0.0
+            if strict_query:
+                score = scores[decision_id] if scores is not None else 0
+                count = counts[decision_id] if counts is not None else 0
+                explanations[decision_id] = {
+                    "rank": final_rank,
+                    "fts5_rank": fts_ranks[decision_id],
+                    "fts5_bm25": bm25_value,
+                    "checkpoint_boost": round(priority_boost(score), 4) + 0.0,
+                    "checkpoint_score": score,
+                    "checkpoint_count": count,
+                }
+            else:
+                explanations[decision_id] = {
+                    "fts5_rank": fts_ranks[decision_id],
+                    "fts5_bm25": bm25_value,
+                }
     return [
         {"id": decision_id, "project_id": project, "title": title, "body": body}
-        for decision_id, project, title, body in rows
+        for decision_id, project, title, body, _ in rows
     ]
 
 
