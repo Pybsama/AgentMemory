@@ -399,3 +399,111 @@ def test_palette_60_result_overflow_hint(browser_page, tmp_path):
     assert page.locator(".palette .paletteHint[role=status]").is_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.keyboard.press("Escape")
+
+
+def test_copy_path_in_finding_details(browser_page, tmp_path):
+    page = browser_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+
+    relative_path = "src/notes caf\u00e9/\u6c7a\u5b9a file.py"
+    file_path = tmp_path / relative_path
+    file_path.parent.mkdir(parents=True)
+    file_path.write_text("print('test')\n", encoding="utf-8")
+
+    subprocess.run(["git", "add", relative_path], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c", "user.name=Demo",
+            "-c", "user.email=demo@example.org",
+            "-c", "commit.gpgsign=false",
+            "commit", "-qm", "test: unicode path",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+
+    page.evaluate(
+        """path => inspectFinding({
+            id: "synthetic-finding",
+            title: "Synthetic finding",
+            path,
+            review: "pending"
+        })""",
+        relative_path,
+    )
+
+    copy_button = page.get_by_role("button", name="Copy path")
+    assert copy_button.count() == 1
+
+    # Check mobile layout while the Unicode finding is open.
+    page.set_viewport_size({"width": 375, "height": 820})
+    assert copy_button.is_visible()
+
+    button_bounds = copy_button.bounding_box()
+    assert button_bounds is not None
+    assert button_bounds["x"] >= 0
+    assert button_bounds["x"] + button_bounds["width"] <= 375
+
+    # Prepare the review draft before keyboard copying.
+    review_action = page.locator('select[aria-label="Review action"]')
+    assert review_action.is_visible()
+    assert page.get_by_role("button", name="Confirm review").is_visible()
+
+    review_action.select_option("decision")
+
+    title_input = page.get_by_placeholder("Decision title or error")
+    body_input = page.get_by_placeholder("Your rationale or verified solution")
+
+    assert title_input.is_visible()
+    assert body_input.is_visible()
+
+    title_input.fill("Keep verified finding")
+    body_input.fill("This is a review draft that must remain intact.")
+
+    # Copy using keyboard activation.
+    copy_button.focus()
+    page.keyboard.press("Enter")
+
+    assert page.evaluate("navigator.clipboard.readText()") == relative_path
+
+    # Keyboard copying must preserve both review draft fields.
+    assert title_input.input_value() == "Keep verified finding"
+    assert body_input.input_value() == "This is a review draft that must remain intact."
+
+    # Exercise the unavailable-clipboard fallback.
+    page.evaluate(
+        """Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: undefined
+        })"""
+    )
+
+    copy_button.click()
+
+    fallback = page.locator('textarea[aria-label="Copy path"]')
+    assert fallback.is_visible()
+    assert fallback.input_value() == relative_path
+
+    # Fallback copying must also preserve the review draft.
+    assert title_input.input_value() == "Keep verified finding"
+    assert body_input.input_value() == "This is a review draft that must remain intact."
+
+    for invalid_path in (
+        "",
+        None,
+        "/rooted/file.py",
+        r"C:\private\file.py",
+        r"\rooted\file.py",
+        "../private/file.py",
+        "nested/../private.py",
+    ):
+        page.evaluate(
+            """path => inspectFinding({
+                title: "Finding without a relative path",
+                path,
+                review: "accepted"
+            })""",
+            invalid_path,
+        )
+        assert page.get_by_role("button", name="Copy path").count() == 0
